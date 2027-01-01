@@ -157,11 +157,12 @@ textDocument {
 }
 ```
 
-In `capabilities { ... }`, `ServerCapabilitiesBuilder` supports both boolean/kind shorthands and full
-`provide*(*Options)` / `provide*(*RegistrationOptions)` forms for every `ServerCapabilities` property
-(for example `provideTextDocumentSync`, `provideCodeAction`, `provideRename`, `provideHover`, and
-`provideInlineCompletion`); explicit `provide*` calls take precedence over shorthands regardless of
-declaration order:
+In `capabilities { ... }`, `ServerCapabilitiesBuilder` exposes every `ServerCapabilities` property directly
+(including boolean/kind shorthands and options properties) and provides `provide*(*Options)` /
+`provide*(*RegistrationOptions)` helpers for every union-typed capability (for example
+`provideTextDocumentSync`, `provideCodeAction`, `provideRename`, `provideHover`, and
+`provideInlineCompletion`); explicit `provide*` calls take precedence over shorthand/options properties
+regardless of declaration order:
 
 ```kotlin
 capabilities {
