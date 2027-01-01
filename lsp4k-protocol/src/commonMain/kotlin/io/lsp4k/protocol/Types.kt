@@ -117,13 +117,15 @@ public data class Range(
     public fun containsInclusive(position: Position): Boolean = position >= start && position <= end
 
     /**
-     * Returns `true` if [other] is completely contained within this range (`other.start >= start`
-     * and `other.end <= end`).
+     * Returns `true` if [other] is a valid range completely contained within this range
+     * (`other.isValid() && other.start >= start && other.end <= end`).
      *
-     * Enables Kotlin's `inner in outer` operator syntax. Both ranges are assumed to be valid
-     * (`start <= end`); an empty range `Range(p, p)` is contained whenever `p` lies in `[start, end]`.
+     * Enables Kotlin's `inner in outer` operator syntax. An empty range `Range(p, p)` is contained
+     * whenever `p` lies in `[start, end]`. Returns `false` if either this range or [other] is
+     * inverted (`start > end`), matching [intersects] and [overlap] so that `other in this` always
+     * implies `this.intersects(other)` and `this.overlap(other) == other`.
      */
-    public operator fun contains(other: Range): Boolean = other.start >= start && other.end <= end
+    public operator fun contains(other: Range): Boolean = other.isValid() && other.start >= start && other.end <= end
 
     /**
      * Returns `true` if this range has zero width (`start == end`).

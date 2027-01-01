@@ -78,6 +78,9 @@ class TypesTest {
 
         val empty = Range(Position(2, 5), Position(2, 5))
         (Position(2, 5) in empty) shouldBe false
+
+        val inverted = Range(Position(3, 0), Position(1, 0))
+        (Position(2, 0) in inverted) shouldBe false
     }
 
     @Test
@@ -115,6 +118,13 @@ class TypesTest {
         (Range(Position(3, 0), Position(6, 0)) in outer) shouldBe false
         (Range(Position(6, 0), Position(7, 0)) in outer) shouldBe false
         (outer in Range(Position(2, 0), Position(4, 5))) shouldBe false
+
+        val inverted = Range(Position(4, 0), Position(2, 0))
+        val moreInverted = Range(Position(5, 0), Position(1, 0))
+        (inverted in outer) shouldBe false
+        (outer in inverted) shouldBe false
+        (inverted in inverted) shouldBe false
+        (moreInverted in inverted) shouldBe false
     }
 
     @Test
@@ -231,6 +241,8 @@ class TypesTest {
         inverted.intersects(valid) shouldBe false
         valid.overlap(inverted) shouldBe null
         inverted.overlap(valid) shouldBe null
+        inverted.intersects(inverted) shouldBe false
+        inverted.overlap(inverted) shouldBe null
     }
 
     @Test
