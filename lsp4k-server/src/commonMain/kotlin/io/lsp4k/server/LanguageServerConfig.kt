@@ -1,8 +1,11 @@
 package io.lsp4k.server
 
 import io.jsonrpc4k.core.BoundedDispatchPolicy
+import io.jsonrpc4k.core.ConnectionHooks
 import io.jsonrpc4k.core.InboundResourceLimits
+import io.jsonrpc4k.core.NotificationErrorHandler
 import io.jsonrpc4k.core.OutboundResourceLimits
+import io.jsonrpc4k.core.RequestErrorHandler
 import io.jsonrpc4k.transport.Transport
 import io.lsp4k.protocol.InitializeParams
 import io.lsp4k.protocol.InitializeResult
@@ -82,6 +85,8 @@ public data class LifecycleHandlers(
  * @property positionEncodingPreference When set, the default `initialize` result advertises the encoding negotiated
  *   from this server preference and the client's offer (see [negotiatePositionEncoding]); null leaves
  *   [capabilities] as configured. A custom initialize hook is not affected.
+ * @property onRequestError Optional hook invoked when a request handler throws an unexpected exception.
+ * @property onNotificationError Optional hook invoked when a notification handler throws an exception.
  */
 public data class LanguageServerConfig(
     val serverInfo: ServerInfo?,
@@ -90,6 +95,8 @@ public data class LanguageServerConfig(
     val notificationHandlers: Map<String, ServerNotificationHandler>,
     val lifecycle: LifecycleHandlers = LifecycleHandlers(),
     val positionEncodingPreference: List<PositionEncodingKind>? = null,
+    val onRequestError: RequestErrorHandler? = null,
+    val onNotificationError: NotificationErrorHandler? = null,
 )
 
 private val reservedRequestMethods: Set<String> = setOf(LspMethods.INITIALIZE, LspMethods.SHUTDOWN)
@@ -128,6 +135,18 @@ public val SERVER_CONTROL_NOTIFICATIONS: Set<String> = setOf(LspMethods.WINDOW_W
  */
 public val DEFAULT_DISPATCH_POLICY: BoundedDispatchPolicy =
     BoundedDispatchPolicy(maxConcurrentRequests = 16, maxQueuedMessages = 1024, controlNotifications = SERVER_CONTROL_NOTIFICATIONS)
+
+internal fun LanguageServerBuilder.toConfig(): LanguageServerConfig =
+    LanguageServerConfig(
+        serverInfo = serverInfo,
+        capabilities = capabilities,
+        requestHandlers = registry.requests.toMap(),
+        notificationHandlers = registry.notifications.toMap(),
+        lifecycle = lifecycle,
+        positionEncodingPreference = positionEncodingPreference,
+        onRequestError = requestErrorHandler,
+        onNotificationError = notificationErrorHandler,
+    )
 
 /**
  * DSL entry point for creating a [LanguageServerConfig].
@@ -193,7 +212,16 @@ public suspend fun LanguageServerConfig.start(
 ): LanguageServer {
     requestHandlers.keys.forEach(::requireNotReservedRequest)
     notificationHandlers.keys.forEach(::requireNotReservedNotification)
-    val session = SessionLifecycle(scope, policy, inboundLimits, outboundLimits)
+    val hooks =
+        if (onRequestError == null && onNotificationError == null) {
+            ConnectionHooks.None
+        } else {
+            ConnectionHooks(
+                onRequestError = onRequestError,
+                onNotificationError = onNotificationError,
+            )
+        }
+    val session = SessionLifecycle(scope, policy, inboundLimits, outboundLimits, hooks)
     val server = LanguageServer(this, session.connection, session)
     var started = false
     try {

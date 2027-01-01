@@ -1,5 +1,7 @@
 package io.lsp4k.server
 
+import io.jsonrpc4k.core.NotificationErrorHandler
+import io.jsonrpc4k.core.RequestErrorHandler
 import io.lsp4k.protocol.InitializeParams
 import io.lsp4k.protocol.InitializeResult
 import io.lsp4k.protocol.LspMethods
@@ -29,12 +31,15 @@ import kotlinx.serialization.json.JsonElement
  * `$/cancelRequest` is consumed by the jsonrpc4k connection and cannot be hooked.
  */
 @LspServerDsl
+@Suppress("TooManyFunctions") // Top-level server DSL entry point covering lifecycle, namespaces, custom handlers, and error hooks.
 public class LanguageServerBuilder internal constructor() {
     internal val registry: HandlerRegistry = HandlerRegistry()
     internal var serverInfo: ServerInfo? = null
     internal var capabilities: ServerCapabilities = ServerCapabilities()
     internal var lifecycle: LifecycleHandlers = LifecycleHandlers()
     internal var positionEncodingPreference: List<PositionEncodingKind>? = null
+    internal var requestErrorHandler: RequestErrorHandler? = null
+    internal var notificationErrorHandler: NotificationErrorHandler? = null
 
     /**
      * Sets the server name and optional version advertised in the default `initialize` result.
@@ -153,14 +158,24 @@ public class LanguageServerBuilder internal constructor() {
         requireNotReservedNotification(method)
         registry.putNotification(method, ServerNotificationHandler { context, params -> context.handler(params) })
     }
-}
 
-internal fun LanguageServerBuilder.toConfig(): LanguageServerConfig =
-    LanguageServerConfig(
-        serverInfo = serverInfo,
-        capabilities = capabilities,
-        requestHandlers = registry.requests.toMap(),
-        notificationHandlers = registry.notifications.toMap(),
-        lifecycle = lifecycle,
-        positionEncodingPreference = positionEncodingPreference,
-    )
+    /**
+     * Registers a hook invoked when a request handler throws an unexpected exception.
+     *
+     * Returning a non-null [ResponseError][io.jsonrpc4k.core.ResponseError] sends that error to the client; returning
+     * `null` (or throwing from this hook) falls back to a generic internal error (-32603) without leaking exception
+     * details. [JsonRpcException][io.jsonrpc4k.core.JsonRpcException] and cancellation bypass this hook.
+     */
+    public fun onRequestError(handler: RequestErrorHandler) {
+        require(requestErrorHandler == null) { "A request error handler is already registered" }
+        requestErrorHandler = handler
+    }
+
+    /**
+     * Registers a hook invoked when a notification handler throws an exception.
+     */
+    public fun onNotificationError(handler: NotificationErrorHandler) {
+        require(notificationErrorHandler == null) { "A notification error handler is already registered" }
+        notificationErrorHandler = handler
+    }
+}

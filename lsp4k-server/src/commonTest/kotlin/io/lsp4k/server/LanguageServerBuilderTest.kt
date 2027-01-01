@@ -443,6 +443,34 @@ class LanguageServerBuilderTest {
     }
 
     @Test
+    fun `error hooks default to null are stored and reject duplicates`() {
+        val defaults = languageServer {}
+        defaults.onRequestError.shouldBeNull()
+        defaults.onNotificationError.shouldBeNull()
+
+        val configured =
+            languageServer {
+                onRequestError { _, _, _ -> null }
+                onNotificationError { _, _ -> }
+            }
+        configured.onRequestError.shouldNotBeNull()
+        configured.onNotificationError.shouldNotBeNull()
+
+        assertFailsWith<IllegalArgumentException> {
+            languageServer {
+                onRequestError { _, _, _ -> null }
+                onRequestError { _, _, _ -> null }
+            }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            languageServer {
+                onNotificationError { _, _ -> }
+                onNotificationError { _, _ -> }
+            }
+        }
+    }
+
+    @Test
     fun `duplicate request handlers are rejected`() {
         assertFailsWith<IllegalArgumentException> {
             languageServer {

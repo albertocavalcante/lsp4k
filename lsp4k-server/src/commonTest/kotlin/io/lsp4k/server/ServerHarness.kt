@@ -2,6 +2,7 @@ package io.lsp4k.server
 
 import io.jsonrpc4k.core.BoundedDispatchPolicy
 import io.jsonrpc4k.core.JsonRpcCodec
+import io.jsonrpc4k.core.RequestId
 import io.jsonrpc4k.transport.Transport
 import io.lsp4k.protocol.ClientCapabilities
 import io.lsp4k.protocol.InitializeParams
@@ -18,9 +19,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -44,7 +45,7 @@ internal class ClientPeer(
 ) {
     private val toServer = Channel<ByteArray>(Channel.UNLIMITED)
     private val toClient = Channel<ByteArray>(Channel.UNLIMITED)
-    private val pending = mutableMapOf<Int, CompletableDeferred<JsonObject>>()
+    private val pending = mutableMapOf<JsonPrimitive, CompletableDeferred<JsonObject>>()
     private var lastId = 0
 
     /** The server side of the in-memory connection. */
@@ -71,7 +72,7 @@ internal class ClientPeer(
             "method" in message && id == null -> notifications.trySend(message)
             "method" in message -> requests.trySend(message)
             else -> {
-                val key = id?.jsonPrimitive?.intOrNull
+                val key = id as? JsonPrimitive
                 if (key != null) pending.remove(key)?.complete(message)
             }
         }
@@ -83,23 +84,44 @@ internal class ClientPeer(
         params: JsonElement? = null,
     ): JsonObject = begin(method, params).second.await()
 
+    /** Sends a request with an explicit [id] and raw [params] and waits for its response. */
+    suspend fun requestWithId(
+        id: RequestId,
+        method: String,
+        params: JsonElement? = null,
+    ): JsonObject = beginWithId(id, method, params).await()
+
     /** Sends a request with raw [params] without waiting; returns its id and the pending response. */
     suspend fun begin(
         method: String,
         params: JsonElement? = null,
     ): Pair<Int, CompletableDeferred<JsonObject>> {
         val id = ++lastId
+        return id to beginWithId(RequestId.of(id.toLong()), method, params)
+    }
+
+    /** Sends a request with an explicit [id] and raw [params] without waiting. */
+    suspend fun beginWithId(
+        id: RequestId,
+        method: String,
+        params: JsonElement? = null,
+    ): CompletableDeferred<JsonObject> {
+        val jsonId =
+            when (id) {
+                is RequestId.NumberId -> JsonPrimitive(id.value)
+                is RequestId.StringId -> JsonPrimitive(id.value)
+            }
         val response = CompletableDeferred<JsonObject>()
-        pending[id] = response
+        pending[jsonId] = response
         write(
             buildJsonObject {
                 put("jsonrpc", "2.0")
-                put("id", id)
+                put("id", jsonId)
                 put("method", method)
                 if (params != null) put("params", params)
             },
         )
-        return id to response
+        return response
     }
 
     /** Sends `$/cancelRequest` for the request [id]. */

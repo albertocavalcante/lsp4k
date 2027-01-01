@@ -1,5 +1,6 @@
 package io.lsp4k.server
 
+import io.jsonrpc4k.core.RequestId
 import io.lsp4k.protocol.Either
 import io.lsp4k.protocol.ProgressToken
 import kotlinx.serialization.KSerializer
@@ -32,12 +33,14 @@ public open class HandlerContext internal constructor(
 /**
  * Receiver of request handlers.
  *
+ * @property requestId The incoming JSON-RPC request ID.
  * @property method The JSON-RPC method being handled.
  * @property workDoneProgress Work done progress bound to the request's `workDoneToken`, or null when the client
  *   sent none. Progress that is still running when the handler returns is ended automatically.
  */
 public open class RequestContext internal constructor(
     server: LanguageServer,
+    public val requestId: RequestId,
     public val method: String,
     public val workDoneProgress: WorkDoneProgress?,
 ) : HandlerContext(server)
@@ -55,7 +58,7 @@ public class PartialResultContext<T> internal constructor(
     base: RequestContext,
     public val partialResultToken: ProgressToken?,
     private val serializer: KSerializer<T>,
-) : RequestContext(base.server, base.method, base.workDoneProgress) {
+) : RequestContext(base.server, base.requestId, base.method, base.workDoneProgress) {
     @Volatile
     private var open = true
 
