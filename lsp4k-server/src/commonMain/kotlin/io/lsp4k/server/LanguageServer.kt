@@ -45,6 +45,76 @@ public class LanguageServer internal constructor(
     private val progress = ProgressRegistry()
     private val sender = ClientSender(connection)
 
+    private class InitializeAttempt {
+        var decoded: InitializeParams? = null
+        var encoding: PositionEncodingKind = PositionEncodingKind.UTF16
+        var completed: Boolean = false
+    }
+
+    private data class InitializeOutcome(
+        val encoded: JsonElement,
+        val decoded: InitializeParams,
+        val encoding: PositionEncodingKind,
+    )
+
+    private var activeInitAttempt: InitializeAttempt? = null
+
+    private val initializeHandler: ServerRequestHandler? =
+        if (config.requestInterceptors.isEmpty()) {
+            null
+        } else {
+            config.requestInterceptors.composeFor(
+                LspMethods.INITIALIZE,
+                ServerRequestHandler { context, params ->
+                    val outcome = buildInitializeOutcome(params) { hook, decoded -> context.hook(decoded) }
+                    val attempt = checkNotNull(activeInitAttempt)
+                    attempt.decoded = outcome.decoded
+                    attempt.encoding = outcome.encoding
+                    attempt.completed = true
+                    outcome.encoded
+                },
+            )
+        }
+
+    private val shutdownHandler: ServerRequestHandler? =
+        if (config.requestInterceptors.isEmpty()) {
+            null
+        } else {
+            config.requestInterceptors.composeFor(
+                LspMethods.SHUTDOWN,
+                ServerRequestHandler { context, _ ->
+                    lifecycle.shutdown()
+                    config.lifecycle.shutdown?.invoke(context)
+                    null
+                },
+            )
+        }
+
+    private val initializedHandler: ServerNotificationHandler? =
+        if (config.notificationInterceptors.isEmpty()) {
+            null
+        } else {
+            config.notificationInterceptors.composeFor(
+                LspMethods.INITIALIZED,
+                ServerNotificationHandler { context, _ -> config.lifecycle.initialized?.invoke(context) },
+            )
+        }
+
+    private val setTraceHandler: ServerNotificationHandler? =
+        if (config.notificationInterceptors.isEmpty()) {
+            null
+        } else {
+            config.notificationInterceptors.composeFor(
+                LspMethods.SET_TRACE,
+                ServerNotificationHandler { context, params -> runSetTraceTerminal(context, params) },
+            )
+        }
+
+    private val cancelProgressHandler: ServerNotificationHandler? =
+        config.notificationHandlers[LspMethods.WINDOW_WORK_DONE_PROGRESS_CANCEL]?.let {
+            config.notificationInterceptors.composeFor(LspMethods.WINDOW_WORK_DONE_PROGRESS_CANCEL, it)
+        }
+
     /** The lifecycle state; see [ServerState]. */
     public val state: StateFlow<ServerState> = lifecycle.state
 
@@ -76,17 +146,19 @@ public class LanguageServer internal constructor(
 
     internal suspend fun setup() {
         connection.onRequestWithId(LspMethods.INITIALIZE) { id, params -> initialize(id, params) }
-        connection.onNotification(LspMethods.INITIALIZED) { _ -> initialized() }
-        connection.onRequestWithId(LspMethods.SHUTDOWN) { id, _ -> shutdown(id) }
+        connection.onNotification(LspMethods.INITIALIZED) { params -> initialized(params) }
+        connection.onRequestWithId(LspMethods.SHUTDOWN) { id, params -> shutdown(id, params) }
         connection.onNotification(LspMethods.EXIT) { _ -> exit() }
         connection.onNotification(LspMethods.SET_TRACE) { params -> setTrace(params) }
         connection.onNotification(LspMethods.WINDOW_WORK_DONE_PROGRESS_CANCEL) { params -> cancelProgress(params) }
         config.requestHandlers.forEach { (method, handler) ->
-            connection.onRequestWithId(method) { id, params -> dispatchRequest(id, method, handler, params) }
+            val effectiveHandler = config.requestInterceptors.composeFor(method, handler)
+            connection.onRequestWithId(method) { id, params -> dispatchRequest(id, method, effectiveHandler, params) }
         }
         config.notificationHandlers.forEach { (method, handler) ->
             if (method != LspMethods.WINDOW_WORK_DONE_PROGRESS_CANCEL) {
-                connection.onNotification(method) { params -> dispatchNotification(handler, params) }
+                val effectiveHandler = config.notificationInterceptors.composeFor(method, handler)
+                connection.onNotification(method) { params -> dispatchNotification(effectiveHandler, params) }
             }
         }
     }
@@ -106,40 +178,80 @@ public class LanguageServer internal constructor(
     private suspend fun initialize(
         requestId: RequestId,
         params: JsonElement?,
-    ): JsonElement =
-        lifecycle.initialize {
-            val decoded = decodeParams(LspMethods.INITIALIZE, InitializeParams.serializer(), params)
-            // The requested trace level applies as soon as the request is decoded, so the hook can already log with
-            // it and it stays after a failed attempt; an omitted level defaults to off, including on a retry.
-            traceLevel = decoded.trace ?: TraceValue.Off
-            val hook = config.lifecycle.initialize
-            val result =
-                if (hook == null) {
-                    InitializeResult(capabilities = defaultCapabilities(decoded), serverInfo = config.serverInfo)
-                } else {
+    ): JsonElement? =
+        lifecycle.initialize { markCompleted ->
+            val intercepted = initializeHandler
+            if (intercepted == null) {
+                val outcome =
+                    buildInitializeOutcome(params) { hook, decoded ->
+                        val context = requestContext(requestId, LspMethods.INITIALIZE, params)
+                        runHandler(context) { context.hook(decoded) }
+                    }
+                lifecycle.initializeParams = outcome.decoded
+                positionEncodingInEffect = outcome.encoding
+                markCompleted()
+                outcome.encoded
+            } else {
+                val attempt = InitializeAttempt()
+                activeInitAttempt = attempt
+                try {
                     val context = requestContext(requestId, LspMethods.INITIALIZE, params)
-                    runHandler(context) { context.hook(decoded) }
+                    val result = runHandler(context) { intercepted.handle(context, params) }
+                    if (attempt.completed) {
+                        lifecycle.initializeParams = attempt.decoded
+                        positionEncodingInEffect = attempt.encoding
+                        markCompleted()
+                    }
+                    result
+                } finally {
+                    activeInitAttempt = null
                 }
-            val encoded = wireJson.encodeToJsonElement(InitializeResult.serializer(), result)
-            lifecycle.initializeParams = decoded
-            positionEncodingInEffect = result.capabilities.positionEncoding ?: PositionEncodingKind.UTF16
-            encoded
+            }
         }
+
+    private suspend fun buildInitializeOutcome(
+        params: JsonElement?,
+        invokeHook: suspend (
+            suspend RequestContext.(InitializeParams) -> InitializeResult,
+            InitializeParams,
+        ) -> InitializeResult,
+    ): InitializeOutcome {
+        val decoded = decodeParams(LspMethods.INITIALIZE, InitializeParams.serializer(), params)
+        // The requested trace level applies as soon as the request is decoded, so the hook can already log with
+        // it and it stays after a failed attempt; an omitted level defaults to off, including on a retry.
+        traceLevel = decoded.trace ?: TraceValue.Off
+        val hook = config.lifecycle.initialize
+        val result =
+            if (hook == null) {
+                InitializeResult(capabilities = defaultCapabilities(decoded), serverInfo = config.serverInfo)
+            } else {
+                invokeHook(hook, decoded)
+            }
+        val encoded = wireJson.encodeToJsonElement(InitializeResult.serializer(), result)
+        val encoding = result.capabilities.positionEncoding ?: PositionEncodingKind.UTF16
+        return InitializeOutcome(encoded, decoded, encoding)
+    }
 
     private fun defaultCapabilities(params: InitializeParams): ServerCapabilities {
         val preference = config.positionEncodingPreference ?: return config.capabilities
         return config.capabilities.copy(positionEncoding = params.negotiatePositionEncoding(preference))
     }
 
-    private suspend fun initialized() {
+    private suspend fun initialized(params: JsonElement?) {
         if (!lifecycle.markInitialized()) return
-        val hook = config.lifecycle.initialized ?: return
+        val intercepted = initializedHandler
+        val hook = config.lifecycle.initialized
+        if (intercepted == null && hook == null) return
         val context = HandlerContext(this)
         // Off the receive loop, so the hook can await client requests such as registerCapability; it starts
         // inline and only continues in the session scope once it suspends. A failure ends the session.
         session.launchUndispatched {
             try {
-                context.hook()
+                if (intercepted != null) {
+                    intercepted.handle(context, params)
+                } else {
+                    checkNotNull(hook).invoke(context)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -148,10 +260,19 @@ public class LanguageServer internal constructor(
         }
     }
 
-    private suspend fun shutdown(requestId: RequestId): JsonElement? {
+    private suspend fun shutdown(
+        requestId: RequestId,
+        params: JsonElement?,
+    ): JsonElement? {
+        val intercepted = shutdownHandler
+        if (intercepted != null) {
+            lifecycle.requireServing(LspMethods.SHUTDOWN)
+            val context = requestContext(requestId, LspMethods.SHUTDOWN, params)
+            return runHandler(context) { intercepted.handle(context, params) }
+        }
         lifecycle.shutdown()
         val hook = config.lifecycle.shutdown ?: return null
-        val context = requestContext(requestId, LspMethods.SHUTDOWN, null)
+        val context = requestContext(requestId, LspMethods.SHUTDOWN, params)
         runHandler(context) { context.hook() }
         return null
     }
@@ -176,18 +297,31 @@ public class LanguageServer internal constructor(
 
     private suspend fun setTrace(params: JsonElement?) {
         if (!lifecycle.isServing) return
+        val intercepted = setTraceHandler
+        if (intercepted != null) {
+            intercepted.handle(HandlerContext(this), params)
+        } else {
+            val decoded = decodeParams(LspMethods.SET_TRACE, SetTraceParams.serializer(), params)
+            traceLevel = decoded.value
+            val hook = config.lifecycle.setTrace ?: return
+            HandlerContext(this).hook(decoded)
+        }
+    }
+
+    private suspend fun runSetTraceTerminal(
+        context: HandlerContext,
+        params: JsonElement?,
+    ) {
         val decoded = decodeParams(LspMethods.SET_TRACE, SetTraceParams.serializer(), params)
         traceLevel = decoded.value
-        val hook = config.lifecycle.setTrace ?: return
-        val context = HandlerContext(this)
-        context.hook(decoded)
+        config.lifecycle.setTrace?.invoke(context, decoded)
     }
 
     private suspend fun cancelProgress(params: JsonElement?) {
         if (!lifecycle.isServing) return
         val method = LspMethods.WINDOW_WORK_DONE_PROGRESS_CANCEL
         progress.cancel(decodeParams(method, WorkDoneProgressCancelParams.serializer(), params).token)
-        val handler = config.notificationHandlers[method] ?: return
+        val handler = cancelProgressHandler ?: return
         val context = HandlerContext(this)
         handler.handle(context, params)
     }

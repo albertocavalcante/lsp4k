@@ -51,20 +51,23 @@ internal class ServerLifecycle {
     val isServing: Boolean get() = mutableState.value == ServerState.Initialized
 
     /**
-     * Runs [block] as the `initialize` request. Only an uninitialized server accepts it; when [block] fails the
-     * server becomes uninitialized again, so the client may retry as `InitializeError.retry` allows.
+     * Runs [block] as the `initialize` request. Only an uninitialized server accepts it; the server transitions
+     * to [ServerState.Initialized] only if [block] invokes `markCompleted` and returns normally. When [block]
+     * fails or short-circuits without marking completion, the server becomes uninitialized again, so the client
+     * may retry as `InitializeError.retry` allows.
      */
-    suspend fun <T> initialize(block: suspend () -> T): T =
+    suspend fun <T> initialize(block: suspend (markCompleted: () -> Unit) -> T): T =
         mutex.withLock {
             val current = mutableState.value
             if (current != ServerState.Uninitialized) {
                 throw JsonRpcException(ResponseError.INVALID_REQUEST, "Cannot initialize a server that is $current")
             }
             mutableState.value = ServerState.Initializing
+            var completed = false
             var succeeded = false
             try {
-                val result = block()
-                succeeded = true
+                val result = block { completed = true }
+                succeeded = completed
                 result
             } finally {
                 val next = if (succeeded) ServerState.Initialized else ServerState.Uninitialized

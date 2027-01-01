@@ -1,5 +1,6 @@
 package io.lsp4k.client
 
+import io.jsonrpc4k.core.MessageObserver
 import io.jsonrpc4k.core.NotificationHandler
 import io.jsonrpc4k.core.RequestHandler
 import io.kotest.matchers.maps.shouldContainKey
@@ -27,6 +28,7 @@ class LanguageClientBuilderTest {
         config.requestHandlers shouldBe emptyMap()
         config.onRequestError.shouldBeNull()
         config.onNotificationError.shouldBeNull()
+        config.messageObservers shouldBe emptyList()
     }
 
     @Test
@@ -159,5 +161,19 @@ class LanguageClientBuilderTest {
                 onNotificationError { _, _ -> }
             }
         }
+    }
+
+    @Test
+    fun `message observers accumulate in registration order`() {
+        val obs1 = MessageObserver { _, _ -> }
+        val obs2 = MessageObserver { _, _ -> }
+
+        val config =
+            languageClient {
+                onMessage(obs1)
+                onMessage(obs2)
+            }
+
+        config.messageObservers shouldBe listOf(obs1, obs2)
     }
 }
