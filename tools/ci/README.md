@@ -19,20 +19,20 @@ still required before claiming release readiness.
 
 ## Publication path
 
-The tag/manual publication workflow preflights the Linux-configured publication tasks in a private file repository before
-uploading to the fixed LSP4K GitHub Packages repository. Both steps disable sibling composite substitution and select
-the exclusive JSON-RPC GitHub Packages route with the same version and credentials. Tagged runs derive the publication
-version from the validated tag; manual runs use `VERSION_NAME`. The file preflight proves only dependencies resolved by
-the Linux publication task graph, not all metadata-only runtime or native variants, live package access, or atomic upload.
-Both steps check the actual Maven publication versions, reject mixed versions, and verify that tagged versions match.
-Consistent manual snapshots publish only the targets configured on the host; Ubuntu omits macOS targets. Every
-non-snapshot publication, including a manual run, requires root, JVM, JS, Linux, Windows, and both macOS Maven
-publications for each SDK module before any upload. The current Ubuntu workflow therefore rejects stable releases.
-The publication-name guard does not prove artifact contents or complete root metadata. Every release also requires a
-fixed non-SNAPSHOT JSON-RPC catalog version and verifies requested and resolved core and transport versions on
-client/server JVM runtime graphs before any Maven publication task. The current catalog uses a
-snapshot, so release publication fails until core provides an independently resolvable version and the catalog is
-updated. This version check does not prove registry immutability.
+The tag/manual publication workflow runs on `macos-15` (with Xcode verified and `-Plsp4k.enableAppleTargets=true` so
+configuration fails fast if Xcode is unavailable) and preflights all configured multiplatform publication tasks in a
+private file repository before uploading to the fixed LSP4K GitHub Packages repository. Both steps disable sibling
+composite substitution and select the exclusive JSON-RPC GitHub Packages route with the same version and credentials.
+Tagged runs derive the publication version from the validated tag; manual runs use `VERSION_NAME`. The file preflight
+proves only dependencies resolved by the macOS publication task graph, not all metadata-only runtime or native variants,
+live package access, or atomic upload. Both steps check the actual Maven publication versions, reject mixed versions,
+and verify that tagged versions match. Consistent manual snapshots publish the targets configured on the publisher host.
+Every non-snapshot publication, including a manual run, requires root, JVM, JS, Linux, Windows, and both macOS Maven
+publications for each SDK module before any upload. The publication-name guard does not prove artifact contents or
+complete root metadata. Every release also requires a fixed non-SNAPSHOT JSON-RPC catalog version and verifies requested
+and resolved core and transport versions on client/server JVM runtime graphs before any Maven publication task. The
+current catalog uses a snapshot, so release publication fails until core provides an independently resolvable immutable
+version and the catalog is updated. This version check does not prove registry immutability.
 
 For development, existing repository selection and automatic sibling composites remain the default. To resolve JSON-RPC
 artifacts exclusively from its GitHub Packages repository, select `-Pjsonrpc4k.repository=github` and disable the composite
@@ -41,11 +41,11 @@ with `-Plsp4k.useLocalJsonrpc4k=false`. The route uses `gpr.user` and `gpr.key` 
 read permission, and immutable published JSON-RPC versions remain unverified. The local tests redirect only to private
 file repositories and do not authenticate to GitHub or publish remotely.
 
-Before a stable multiplatform release, LSP4K publication maintainers must establish a qualified macOS publisher or a
-coordinated release profile and inspect the produced root metadata and every intended platform artifact. Acceptance
-requires clean consumers to resolve those immutable artifacts and their variants without missing or conflicting metadata.
-The current file-repository and synthetic model checks do not establish that release gate. Track the remaining work in
-[issue #2](https://github.com/albertocavalcante/lsp4k/issues/2).
+Before a stable multiplatform release, actual remote publication still requires an immutable `jsonrpc4k` release, owner
+approval to publish, and inspection of the produced root metadata and every intended platform artifact from the macOS
+publisher. Acceptance requires clean consumers to resolve those immutable artifacts and their variants without missing
+or conflicting metadata. The current file-repository and synthetic model checks do not establish that release gate.
+Track the remaining work in [issue #2](https://github.com/albertocavalcante/lsp4k/issues/2).
 
 # jsonrpc4k pin guard check
 

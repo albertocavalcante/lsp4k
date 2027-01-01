@@ -26,6 +26,16 @@ check_token_env() {
 		END { if (!found) exit 1 }
 	' "$workflow"
 }
+check_setup_gradle_no_cache() {
+	awk '
+		$0 == "      - name: Setup Gradle" { step = 1; next }
+		step && /^      - name:/ { exit }
+		step && $0 == "          cache-disabled: true" { found = 1 }
+		END { if (!found) exit 1 }
+	' "$workflow"
+}
+grep -Fxq -- '    runs-on: macos-15' "$workflow"
+check_setup_gradle_no_cache
 preflight='Preflight configured publication to a private file repository'
 extract_run 'Select tagged publication version' "$fixture_root/version.sh"
 extract_run "$preflight" "$fixture_root/preflight.sh"
@@ -62,6 +72,7 @@ for mode in preflight publish; do
 		)
 		grep -Fxq -- '-Plsp4k.useLocalJsonrpc4k=false' "$trace"
 		grep -Fxq -- '-Pjsonrpc4k.repository=github' "$trace"
+		grep -Fxq -- '-Plsp4k.enableAppleTargets=true' "$trace"
 		grep -Fxq -- tools/ci/release-dependency-guard.init.gradle.kts "$trace"
 		if [[ -n $version ]]; then
 			grep -Fxq -- "-PVERSION_NAME=$version" "$trace"
