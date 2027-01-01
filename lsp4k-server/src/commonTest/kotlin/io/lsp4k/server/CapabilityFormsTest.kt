@@ -224,4 +224,34 @@ class CapabilityFormsTest {
         config.capabilities.workspaceSymbolProvider shouldBe Either.right(workspaceSymbolOptions)
         config.capabilities.inlineCompletionProvider shouldBe Either.right(inlineCompletionOptions)
     }
+
+    @Test
+    fun `options forms win even when set before shorthand properties`() {
+        val syncOptions =
+            TextDocumentSyncOptions(
+                openClose = true,
+                change = TextDocumentSyncKind.Incremental,
+                willSave = true,
+                willSaveWaitUntil = true,
+                save = Either.right(SaveOptions(includeText = true)),
+            )
+        val codeActionOptions = CodeActionOptions(codeActionKinds = listOf(CodeActionKind.QUICK_FIX), resolveProvider = true)
+        val renameOptions = RenameOptions(prepareProvider = true)
+
+        val config =
+            languageServer {
+                capabilities {
+                    provideTextDocumentSync(syncOptions)
+                    textDocumentSync = TextDocumentSyncKind.Full
+                    provideCodeAction(codeActionOptions)
+                    codeActionProvider = true
+                    provideRename(renameOptions)
+                    renameProvider = true
+                }
+            }
+
+        config.capabilities.textDocumentSync shouldBe Either.right(syncOptions)
+        config.capabilities.codeActionProvider shouldBe Either.right(codeActionOptions)
+        config.capabilities.renameProvider shouldBe Either.right(renameOptions)
+    }
 }

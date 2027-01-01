@@ -61,10 +61,14 @@ import io.lsp4k.protocol.WorkspaceSymbolOptions
 import kotlinx.serialization.json.JsonPrimitive
 import java.lang.reflect.Field
 import java.lang.reflect.Modifier
+import java.lang.reflect.ParameterizedType
+import java.lang.reflect.Type
+import java.lang.reflect.WildcardType
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 /**
  * Reflection guard verifying that every property of [ServerCapabilities] can be populated
@@ -174,16 +178,20 @@ class ServerCapabilitiesBuilderCompletenessTest {
                 }
             }.capabilities
 
-        val eitherOptionsLeft = setOf("notebookDocumentSync", "semanticTokensProvider", "diagnosticProvider")
+        val syncOptions = assertNotNull(capabilities.textDocumentSync?.right, "Missing textDocumentSync option form")
+        assertEquals(true, syncOptions.willSave, "Expected full TextDocumentSyncOptions from provideTextDocumentSync")
+        assertEquals(true, syncOptions.willSaveWaitUntil, "Expected full TextDocumentSyncOptions from provideTextDocumentSync")
+        assertEquals(true, syncOptions.save?.right?.includeText, "Expected SaveOptions(includeText = true) from provideTextDocumentSync")
 
         capabilityFields().forEach { field ->
             when (field.type) {
                 Either::class.java -> {
                     val value = assertNotNull(capabilities.propertyValue(field.name) as? Either<*, *>, "Missing ${field.name}")
-                    if (field.name in eitherOptionsLeft) {
-                        assertNotNull(value.left, "Expected left option form for ${field.name}")
-                    } else {
-                        assertNotNull(value.right, "Expected right option form for ${field.name}")
+                    when (eitherShape(field)) {
+                        EitherShape.OPTION_ON_LEFT_REGISTRATION_ON_RIGHT ->
+                            assertNotNull(value.left, "Expected left option form for ${field.name}")
+                        EitherShape.OPTION_ON_RIGHT ->
+                            assertNotNull(value.right, "Expected right option form for ${field.name}")
                     }
                 }
                 Either3::class.java -> {
@@ -224,26 +232,52 @@ class ServerCapabilitiesBuilderCompletenessTest {
                 }
             }.capabilities
 
-        val eitherRegistrations = setOf("notebookDocumentSync", "semanticTokensProvider", "diagnosticProvider")
-
         capabilityFields().forEach { field ->
-            when {
-                field.type == Either3::class.java -> {
+            when (field.type) {
+                Either3::class.java -> {
                     val value = assertNotNull(capabilities.propertyValue(field.name) as? Either3<*, *, *>, "Missing ${field.name}")
                     assertNotNull(value.third, "Expected third registration form for ${field.name}")
                 }
-                field.name in eitherRegistrations -> {
-                    val value = assertNotNull(capabilities.propertyValue(field.name) as? Either<*, *>, "Missing ${field.name}")
-                    assertNotNull(value.right, "Expected right registration form for ${field.name}")
+                Either::class.java -> {
+                    if (eitherShape(field) == EitherShape.OPTION_ON_LEFT_REGISTRATION_ON_RIGHT) {
+                        val value = assertNotNull(capabilities.propertyValue(field.name) as? Either<*, *>, "Missing ${field.name}")
+                        assertNotNull(value.right, "Expected right registration form for ${field.name}")
+                    }
                 }
             }
         }
+    }
+
+    private enum class EitherShape {
+        OPTION_ON_RIGHT,
+        OPTION_ON_LEFT_REGISTRATION_ON_RIGHT,
     }
 
     private companion object {
         fun capabilityFields(): List<Field> =
             ServerCapabilities::class.java.declaredFields.filter { field ->
                 !Modifier.isStatic(field.modifiers) && !field.isSynthetic
+            }
+
+        fun eitherShape(field: Field): EitherShape {
+            val parameterized =
+                field.genericType as? ParameterizedType
+                    ?: fail("Expected ParameterizedType for Either field ServerCapabilities.${field.name}")
+            val left = parameterized.actualTypeArguments.getOrNull(0)?.rawClass()
+            val right = parameterized.actualTypeArguments.getOrNull(1)?.rawClass()
+            return when {
+                left == Boolean::class.javaObjectType || left == TextDocumentSyncKind::class.java -> EitherShape.OPTION_ON_RIGHT
+                right?.simpleName?.endsWith("RegistrationOptions") == true -> EitherShape.OPTION_ON_LEFT_REGISTRATION_ON_RIGHT
+                else -> fail("Unrecognized Either<${left?.simpleName}, ${right?.simpleName}> shape on ServerCapabilities.${field.name}")
+            }
+        }
+
+        fun Type.rawClass(): Class<*>? =
+            when (this) {
+                is Class<*> -> this
+                is ParameterizedType -> rawType as? Class<*>
+                is WildcardType -> upperBounds.firstOrNull()?.rawClass()
+                else -> null
             }
 
         fun ServerCapabilities.propertyValue(fieldName: String): Any? {
