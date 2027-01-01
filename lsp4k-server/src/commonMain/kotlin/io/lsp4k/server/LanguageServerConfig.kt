@@ -2,6 +2,7 @@ package io.lsp4k.server
 
 import io.jsonrpc4k.core.BoundedDispatchPolicy
 import io.jsonrpc4k.core.InboundResourceLimits
+import io.jsonrpc4k.core.OutboundResourceLimits
 import io.jsonrpc4k.transport.Transport
 import io.lsp4k.protocol.InitializeParams
 import io.lsp4k.protocol.InitializeResult
@@ -180,16 +181,19 @@ public fun languageServer(block: LanguageServerBuilder.() -> Unit): LanguageServ
  *
  * @param policy Concurrency, queue and drain limits; defaults to [DEFAULT_DISPATCH_POLICY].
  * @param inboundLimits Optional framed input and application byte limits; null leaves input unbounded.
+ * @param outboundLimits Optional framed output, retained-byte, producer and control-reserve limits; null leaves output
+ *   unbounded.
  */
 public suspend fun LanguageServerConfig.start(
     transport: Transport,
     scope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
     policy: BoundedDispatchPolicy = DEFAULT_DISPATCH_POLICY,
     inboundLimits: InboundResourceLimits? = null,
+    outboundLimits: OutboundResourceLimits? = null,
 ): LanguageServer {
     requestHandlers.keys.forEach(::requireNotReservedRequest)
     notificationHandlers.keys.forEach(::requireNotReservedNotification)
-    val session = SessionLifecycle(scope, policy, inboundLimits)
+    val session = SessionLifecycle(scope, policy, inboundLimits, outboundLimits)
     val server = LanguageServer(this, session.connection, session)
     var started = false
     try {
