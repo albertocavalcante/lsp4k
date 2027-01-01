@@ -98,9 +98,83 @@ public data class Range(
      */
     val end: Position,
 ) {
-    public fun contains(position: Position): Boolean = position >= start && position < end
+    /**
+     * Returns `true` if [position] lies within this half-open range `[start, end)`.
+     *
+     * Enables Kotlin's `position in range` operator syntax. Always returns `false` for an empty
+     * range (`start == end`). Use [containsInclusive] when the end position should also match
+     * (for example, cursor-at-end-of-token checks or zero-width ranges).
+     */
+    public operator fun contains(position: Position): Boolean = position >= start && position < end
 
+    /**
+     * Returns `true` if [position] lies within this closed range `[start, end]`, including both
+     * [start] and [end].
+     *
+     * Useful for cursor-at-end-of-token hover or completion checks and for matching zero-width
+     * ranges (`start == end`) at their exact position.
+     */
+    public fun containsInclusive(position: Position): Boolean = position >= start && position <= end
+
+    /**
+     * Returns `true` if [other] is a valid range completely contained within this range
+     * (`other.isValid() && other.start >= start && other.end <= end`).
+     *
+     * Enables Kotlin's `inner in outer` operator syntax. An empty range `Range(p, p)` is contained
+     * whenever `p` lies in `[start, end]`. Returns `false` if either this range or [other] is
+     * inverted (`start > end`), matching [intersects] and [overlap] so that `other in this` always
+     * implies `this.intersects(other)` and `this.overlap(other) == other`.
+     */
+    public operator fun contains(other: Range): Boolean = other.isValid() && other.start >= start && other.end <= end
+
+    /**
+     * Returns `true` if this range has zero width (`start == end`).
+     */
     public fun isEmpty(): Boolean = start == end
+
+    /**
+     * Returns `true` if [start] is less than or equal to [end] (`start <= end`).
+     *
+     * Empty ranges (`start == end`) are valid; inverted ranges (`start > end`) are not.
+     */
+    public fun isValid(): Boolean = start <= end
+
+    /**
+     * Returns `true` if this range and [other] share at least one position under closed-endpoint
+     * semantics (`maxOf(start, other.start) <= minOf(end, other.end)`).
+     *
+     * Under this contract:
+     * - Adjacent ranges that touch at a shared boundary (`a.end == b.start`) intersect, with an
+     *   empty [overlap] at that boundary position.
+     * - A zero-width range `Range(p, p)` intersects any valid range where `p` lies in `[start, end]`.
+     * - Any inverted range (`start > end`) never intersects any range.
+     * - Always satisfies `a.intersects(b) == (a.overlap(b) != null)` and `a.intersects(b) == b.intersects(a)`.
+     */
+    public fun intersects(other: Range): Boolean = maxOf(start, other.start) <= minOf(end, other.end)
+
+    /**
+     * Returns the intersection of this range and [other] under closed-endpoint semantics, or `null`
+     * if they do not intersect.
+     *
+     * The returned range spans `[maxOf(start, other.start), minOf(end, other.end)]`. When two valid
+     * ranges touch at a single boundary or one is a zero-width range inside the other, this returns
+     * the empty range at that position. Returns `null` if either range is inverted (`start > end`)
+     * or if the ranges are strictly disjoint. Always satisfies
+     * `(a.overlap(b) != null) == a.intersects(b)` and `a.overlap(b) == b.overlap(a)`.
+     */
+    public fun overlap(other: Range): Range? {
+        val overlapStart = maxOf(start, other.start)
+        val overlapEnd = minOf(end, other.end)
+        return if (overlapStart <= overlapEnd) Range(overlapStart, overlapEnd) else null
+    }
+
+    /**
+     * Returns the smallest [Range] that encloses both this range and [other], from
+     * `minOf(start, other.start)` to `maxOf(end, other.end)`.
+     *
+     * Both ranges are assumed to be valid (`start <= end`).
+     */
+    public fun union(other: Range): Range = Range(minOf(start, other.start), maxOf(end, other.end))
 
     public companion object {
         public val ZERO: Range = Range(Position.ZERO, Position.ZERO)
