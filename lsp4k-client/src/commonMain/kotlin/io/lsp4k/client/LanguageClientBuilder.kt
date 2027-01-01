@@ -1,6 +1,7 @@
 package io.lsp4k.client
 
 import io.jsonrpc4k.core.JsonRpcCodec
+import io.jsonrpc4k.core.MessageObserver
 import io.jsonrpc4k.core.NotificationErrorHandler
 import io.jsonrpc4k.core.NotificationHandler
 import io.jsonrpc4k.core.RequestErrorHandler
@@ -29,6 +30,8 @@ public annotation class LspClientDsl
  * @property requestHandlers Server-to-client request handlers keyed by JSON-RPC method name.
  * @property onRequestError Optional hook invoked when a server-to-client request handler throws an unexpected exception.
  * @property onNotificationError Optional hook invoked when a server-to-client notification handler throws an exception.
+ * @property messageObservers Wire-level message observers invoked in registration order for inbound and
+ *   outbound JSON-RPC messages.
  */
 public data class LanguageClientConfig(
     val clientInfo: ClientInfo?,
@@ -38,6 +41,7 @@ public data class LanguageClientConfig(
     val requestHandlers: Map<String, RequestHandler>,
     val onRequestError: RequestErrorHandler? = null,
     val onNotificationError: NotificationErrorHandler? = null,
+    public val messageObservers: List<MessageObserver> = emptyList(),
 )
 
 /**
@@ -59,6 +63,7 @@ public class LanguageClientBuilder {
     private val requestHandlers = mutableMapOf<String, RequestHandler>()
     private var requestErrorHandler: RequestErrorHandler? = null
     private var notificationErrorHandler: NotificationErrorHandler? = null
+    private val messageObservers = mutableListOf<MessageObserver>()
     private val json = JsonRpcCodec.defaultJson
 
     /**
@@ -190,6 +195,17 @@ public class LanguageClientBuilder {
         notificationErrorHandler = handler
     }
 
+    /**
+     * Registers a wire-level [MessageObserver] notified of every decoded inbound and sent outbound JSON-RPC
+     * message on the underlying connection.
+     *
+     * Repeatable: observers are invoked in registration order. Non-cancellation exceptions thrown by an
+     * observer are isolated so subsequent observers still run and the connection stays healthy.
+     */
+    public fun onMessage(observer: MessageObserver) {
+        messageObservers += observer
+    }
+
     internal fun build(): LanguageClientConfig =
         LanguageClientConfig(
             clientInfo = clientInfo,
@@ -199,6 +215,7 @@ public class LanguageClientBuilder {
             requestHandlers = requestHandlers.toMap(),
             onRequestError = requestErrorHandler,
             onNotificationError = notificationErrorHandler,
+            messageObservers = messageObservers.toList(),
         )
 }
 

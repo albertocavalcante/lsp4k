@@ -1,5 +1,6 @@
 package io.lsp4k.server
 
+import io.jsonrpc4k.core.MessageObserver
 import io.jsonrpc4k.core.NotificationErrorHandler
 import io.jsonrpc4k.core.RequestErrorHandler
 import io.lsp4k.protocol.InitializeParams
@@ -40,6 +41,9 @@ public class LanguageServerBuilder internal constructor() {
     internal var positionEncodingPreference: List<PositionEncodingKind>? = null
     internal var requestErrorHandler: RequestErrorHandler? = null
     internal var notificationErrorHandler: NotificationErrorHandler? = null
+    internal val messageObservers: MutableList<MessageObserver> = mutableListOf()
+    internal val requestInterceptors: MutableList<RequestInterceptor> = mutableListOf()
+    internal val notificationInterceptors: MutableList<NotificationInterceptor> = mutableListOf()
 
     /**
      * Sets the server name and optional version advertised in the default `initialize` result.
@@ -177,5 +181,38 @@ public class LanguageServerBuilder internal constructor() {
     public fun onNotificationError(handler: NotificationErrorHandler) {
         require(notificationErrorHandler == null) { "A notification error handler is already registered" }
         notificationErrorHandler = handler
+    }
+
+    /**
+     * Registers a wire-level [MessageObserver] notified of every decoded inbound and sent outbound JSON-RPC
+     * message on the underlying connection.
+     *
+     * Repeatable: observers are invoked in registration order. Non-cancellation exceptions thrown by an
+     * observer are isolated so subsequent observers still run and the connection stays healthy.
+     */
+    public fun onMessage(observer: MessageObserver) {
+        messageObservers += observer
+    }
+
+    /**
+     * Registers a coroutine interceptor around inbound server requests.
+     *
+     * Repeatable: interceptors run in onion order (first registered is outermost) after lifecycle gating,
+     * wrapping standard and custom registered requests as well as accepted `initialize` and `shutdown`
+     * requests. See [RequestInterceptor] for lifecycle and error semantics.
+     */
+    public fun interceptRequest(interceptor: RequestInterceptor) {
+        requestInterceptors += interceptor
+    }
+
+    /**
+     * Registers a coroutine interceptor around inbound server notifications.
+     *
+     * Repeatable: interceptors run in onion order (first registered is outermost) after lifecycle gating,
+     * wrapping standard and custom registered notifications, `initialized`, and `$/setTrace`. `exit` and
+     * `$/cancelRequest` bypass notification interceptors; see [NotificationInterceptor].
+     */
+    public fun interceptNotification(interceptor: NotificationInterceptor) {
+        notificationInterceptors += interceptor
     }
 }

@@ -1,8 +1,8 @@
 package io.lsp4k.server
 
 import io.jsonrpc4k.core.BoundedDispatchPolicy
-import io.jsonrpc4k.core.ConnectionHooks
 import io.jsonrpc4k.core.InboundResourceLimits
+import io.jsonrpc4k.core.MessageObserver
 import io.jsonrpc4k.core.NotificationErrorHandler
 import io.jsonrpc4k.core.OutboundResourceLimits
 import io.jsonrpc4k.core.RequestErrorHandler
@@ -87,6 +87,11 @@ public data class LifecycleHandlers(
  *   [capabilities] as configured. A custom initialize hook is not affected.
  * @property onRequestError Optional hook invoked when a request handler throws an unexpected exception.
  * @property onNotificationError Optional hook invoked when a notification handler throws an exception.
+ * @property messageObservers Wire-level message observers invoked in registration order for inbound and
+ *   outbound JSON-RPC messages.
+ * @property requestInterceptors Server request interceptors applied in onion order (first registered is outermost).
+ * @property notificationInterceptors Server notification interceptors applied in onion order (first registered
+ *   is outermost).
  */
 public data class LanguageServerConfig(
     val serverInfo: ServerInfo?,
@@ -97,6 +102,9 @@ public data class LanguageServerConfig(
     val positionEncodingPreference: List<PositionEncodingKind>? = null,
     val onRequestError: RequestErrorHandler? = null,
     val onNotificationError: NotificationErrorHandler? = null,
+    public val messageObservers: List<MessageObserver> = emptyList(),
+    public val requestInterceptors: List<RequestInterceptor> = emptyList(),
+    public val notificationInterceptors: List<NotificationInterceptor> = emptyList(),
 )
 
 private val reservedRequestMethods: Set<String> = setOf(LspMethods.INITIALIZE, LspMethods.SHUTDOWN)
@@ -146,6 +154,9 @@ internal fun LanguageServerBuilder.toConfig(): LanguageServerConfig =
         positionEncodingPreference = positionEncodingPreference,
         onRequestError = requestErrorHandler,
         onNotificationError = notificationErrorHandler,
+        messageObservers = messageObservers.toList(),
+        requestInterceptors = requestInterceptors.toList(),
+        notificationInterceptors = notificationInterceptors.toList(),
     )
 
 /**
@@ -212,15 +223,7 @@ public suspend fun LanguageServerConfig.start(
 ): LanguageServer {
     requestHandlers.keys.forEach(::requireNotReservedRequest)
     notificationHandlers.keys.forEach(::requireNotReservedNotification)
-    val hooks =
-        if (onRequestError == null && onNotificationError == null) {
-            ConnectionHooks.None
-        } else {
-            ConnectionHooks(
-                onRequestError = onRequestError,
-                onNotificationError = onNotificationError,
-            )
-        }
+    val hooks = buildConnectionHooks(onRequestError, onNotificationError, messageObservers)
     val session = SessionLifecycle(scope, policy, inboundLimits, outboundLimits, hooks)
     val server = LanguageServer(this, session.connection, session)
     var started = false

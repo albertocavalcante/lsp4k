@@ -1,5 +1,6 @@
 package io.lsp4k.server
 
+import io.jsonrpc4k.core.MessageObserver
 import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.maps.shouldNotContainKey
 import io.kotest.matchers.nulls.shouldBeNull
@@ -468,6 +469,35 @@ class LanguageServerBuilderTest {
                 onNotificationError { _, _ -> }
             }
         }
+    }
+
+    @Test
+    fun `message observers and interceptors default to empty and accumulate in order`() {
+        val defaults = languageServer {}
+        defaults.messageObservers shouldBe emptyList()
+        defaults.requestInterceptors shouldBe emptyList()
+        defaults.notificationInterceptors shouldBe emptyList()
+
+        val obs1 = MessageObserver { _, _ -> }
+        val obs2 = MessageObserver { _, _ -> }
+        val req1 = RequestInterceptor { _, params, proceed -> proceed(params) }
+        val req2 = RequestInterceptor { _, params, proceed -> proceed(params) }
+        val notif1 = NotificationInterceptor { _, params, proceed -> proceed(params) }
+        val notif2 = NotificationInterceptor { _, params, proceed -> proceed(params) }
+
+        val configured =
+            languageServer {
+                onMessage(obs1)
+                onMessage(obs2)
+                interceptRequest(req1)
+                interceptRequest(req2)
+                interceptNotification(notif1)
+                interceptNotification(notif2)
+            }
+
+        configured.messageObservers shouldBe listOf(obs1, obs2)
+        configured.requestInterceptors shouldBe listOf(req1, req2)
+        configured.notificationInterceptors shouldBe listOf(notif1, notif2)
     }
 
     @Test
