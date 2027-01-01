@@ -139,10 +139,11 @@ typed call for every server-to-client one.
 | `workspace { }` | `symbol`, `workspaceSymbolResolve`, `executeCommand`, `workspaceDiagnostic`, `textDocumentContent`, `didChangeConfiguration`, `didChangeWatchedFiles`, `didChangeWorkspaceFolders`, `willCreateFiles`, `didCreateFiles`, `willRenameFiles`, `didRenameFiles`, `willDeleteFiles`, `didDeleteFiles` |
 | `notebook { }` | `didOpen`, `didChange`, `didSave`, `didClose` |
 | `window { }` | `workDoneProgressCancel` |
-| top level | `onInitialize`, `onInitialized`, `onShutdown`, `onExit`, `onSetTrace`, `onProgress`, `onRequest`, `onNotification` |
+| top level | `onInitialize`, `onInitialized`, `onShutdown`, `onExit`, `onSetTrace`, `onProgress`, `onRequest`, `onNotification`, `onRequestError`, `onNotificationError`, `onMessage`, `interceptRequest`, `interceptNotification` |
 
-Handlers run with a receiver that exposes `client` and `server`. Request handlers also get the request's
-work-done progress, and handlers of requests that support partial results get `sendPartialResult`:
+Handlers run with a `HandlerContext` receiver exposing `client` and `server`. Request handlers receive a
+`RequestContext` that also exposes `requestId`, `method`, and `workDoneProgress`, and handlers of requests
+that support partial results receive a `PartialResultContext` with `sendPartialResult`:
 
 ```kotlin
 textDocument {
@@ -153,6 +154,29 @@ textDocument {
         }
         emptyList() // the final result is empty once partial results were sent
     }
+}
+```
+
+In `capabilities { ... }`, `ServerCapabilitiesBuilder` supports both boolean/kind shorthands and full
+`provide*(*Options)` / `provide*(*RegistrationOptions)` forms for every `ServerCapabilities` property
+(for example `provideTextDocumentSync`, `provideCodeAction`, `provideRename`, `provideHover`, and
+`provideInlineCompletion`); explicit `provide*` calls take precedence over shorthands regardless of
+declaration order:
+
+```kotlin
+capabilities {
+    provideTextDocumentSync(
+        TextDocumentSyncOptions(
+            openClose = true,
+            change = TextDocumentSyncKind.Incremental,
+            willSave = true,
+            save = Either.right(SaveOptions(includeText = true)),
+        ),
+    )
+    provideCodeAction(CodeActionOptions(codeActionKinds = listOf(CodeActionKind.QUICK_FIX), resolveProvider = true))
+    provideRename(RenameOptions(prepareProvider = true))
+    provideHover(HoverOptions(workDoneProgress = true))
+    provideInlineCompletion(InlineCompletionOptions(workDoneProgress = true))
 }
 ```
 
@@ -217,6 +241,56 @@ The server enforces the lifecycle: requests before `initialize` fail with `Serve
 are dropped in those states, and `exit` records `exitCode` (0 after `shutdown`, otherwise 1) for the
 application to act on.
 
+### Error hooks, wire observers, and interceptors
+
+`languageServer` exposes error hooks, raw wire observers, and coroutine interceptors:
+
+```kotlin
+val config = languageServer {
+    onRequestError { method, id, error ->
+        logger.error("Request $method ($id) failed", error)
+        when (error) {
+            is IllegalArgumentException -> ResponseError(ResponseError.INVALID_PARAMS, error.message ?: "Invalid params")
+            else -> null // falls back to -32603 Internal Error without leaking details
+        }
+    }
+
+    onNotificationError { method, error ->
+        logger.warn("Notification $method failed", error)
+    }
+
+    onMessage { direction, message ->
+        traceWire(direction, message)
+    }
+
+    interceptRequest { method, params, proceed ->
+        withContext(CoroutineName("lsp:$method:$requestId")) {
+            proceed(params)
+        }
+    }
+
+    interceptNotification { method, params, proceed ->
+        withContext(CoroutineName("lsp:$method")) {
+            proceed(params)
+        }
+    }
+}
+```
+
+- **Error hooks**: `onRequestError` maps uncaught non-`JsonRpcException`, non-`CancellationException`
+  request handler failures to a `ResponseError`; returning `null` (or throwing from the hook) falls back to
+  a generic `-32603` Internal Error without leaking internal details. `onNotificationError` receives
+  uncaught notification handler exceptions.
+- **Wire observers**: `onMessage` is repeatable on both `languageServer` and `languageClient`, observes
+  decoded inbound and sent outbound `Message`s in wire order, isolates non-cancellation exceptions per
+  observer so later observers still run, and carries zero overhead when unregistered (`ConnectionHooks.None`).
+- **Interceptors**: `interceptRequest` (receiver `RequestContext`) and `interceptNotification` (receiver
+  `HandlerContext`) are repeatable on `languageServer`, pre-compose once at server setup in outermost-first
+  (onion) order with zero wrapper overhead when empty, propagate coroutine context via `withContext`, and
+  run after lifecycle gating. Accepted `initialize` and `shutdown` requests are wrapped; `exit` bypasses
+  notification interceptors so termination cannot be blocked (and `$/cancelRequest` is handled by
+  `jsonrpc4k` before server dispatch).
+
 ### Tracking open documents
 
 `TextDocuments` keeps the text of open documents in sync, including incremental edits in the
@@ -241,6 +315,12 @@ languageServer {
 val doc = documents.get(uri) // suspend; returns an immutable snapshot
 val offset = doc?.offsetAt(Position(line = 3, character = 5))
 ```
+
+For document span and cursor calculations in `lsp4k-protocol`, `Range` provides geometry operators and
+helpers: `position in range` (half-open `[start, end)`), `containsInclusive(position)` (closed
+`[start, end]`), `inner in outer` (full containment), closed-endpoint `intersects(other)` and
+`overlap(other)`, enclosing `union(other)`, and `isValid()` (`start <= end`, with inverted ranges rejected
+consistently by containment, `intersects`, and `overlap`).
 
 ### Position encoding negotiation
 
@@ -277,7 +357,9 @@ passes the value to `TextDocuments(encoding)`; `TextDocuments(params, preference
 namespace on `session.server`; handlers for server requests and notifications are registered by
 namespace in the `languageClient` DSL. For custom client-to-server extension methods, `session.server.notify(...)`
 and `session.server.request(...)` provide both raw `JsonElement?` and typed `KSerializer` overloads (alongside
-`onRequest` and `onNotification` in the `languageClient` DSL for custom server-to-client methods). Like
+`onRequest` and `onNotification` in the `languageClient` DSL for custom server-to-client methods).
+`languageClient { ... }` also supports `onRequestError`, `onNotificationError`, and repeatable `onMessage`
+wire observers with the same error-fallback and observer-isolation semantics as `languageServer`. Like
 server sessions, `config.start(transport, ...)` accepts `policy = ...`, `inboundLimits = ...`, and
 `outboundLimits = ...`.
 
