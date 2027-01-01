@@ -5,6 +5,7 @@ import io.jsonrpc4k.core.Connection
 import io.jsonrpc4k.core.InboundResourceLimits
 import io.jsonrpc4k.core.JsonRpcCodec
 import io.jsonrpc4k.core.NotificationHandler
+import io.jsonrpc4k.core.OutboundResourceLimits
 import io.jsonrpc4k.transport.Transport
 import io.lsp4k.client.transport.SessionLifecycle
 import io.lsp4k.protocol.InitializeParams
@@ -118,10 +119,11 @@ public class LanguageClientSession internal constructor(
     }
 
     /**
-     * Waits for session jobs to stop. Returns the first read or write failure, or null on EOF,
-     * explicit close, graceful exit, or parent cancellation. The transport remains caller-owned
-     * and its suspending operations must cooperate with coroutine cancellation. If a borrowed
-     * transport blocks in a non-interruptible read, its owner may need to close it to unblock.
+     * Waits for session jobs to stop. Returns the first read, write, or terminal connection failure
+     * (including protocol and resource-limit failures), or null on EOF, explicit close, graceful exit,
+     * or parent cancellation. The transport remains caller-owned and its suspending operations must
+     * cooperate with coroutine cancellation. If a borrowed transport blocks in a non-interruptible
+     * read, its owner may need to close it to unblock.
      */
     public suspend fun awaitTermination(): Throwable? = lifecycle.awaitTermination()
 }
@@ -183,14 +185,17 @@ public val DEFAULT_DISPATCH_POLICY: BoundedDispatchPolicy =
  *
  * @param policy Concurrency, queue and drain limits; defaults to [DEFAULT_DISPATCH_POLICY].
  * @param inboundLimits Optional framed input and application byte limits; null leaves input unbounded.
+ * @param outboundLimits Optional framed output, retained-byte, producer and control-reserve limits; null leaves output
+ *   unbounded.
  */
 public suspend fun LanguageClientConfig.start(
     transport: Transport,
     scope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
     policy: BoundedDispatchPolicy = DEFAULT_DISPATCH_POLICY,
     inboundLimits: InboundResourceLimits? = null,
+    outboundLimits: OutboundResourceLimits? = null,
 ): LanguageClientSession {
-    val lifecycle = SessionLifecycle(scope, policy, inboundLimits)
+    val lifecycle = SessionLifecycle(scope, policy, inboundLimits, outboundLimits)
     val session = LanguageClientSession(this, lifecycle.connection, lifecycle)
     var started = false
     try {

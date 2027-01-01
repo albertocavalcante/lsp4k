@@ -2,7 +2,9 @@ package io.lsp4k.client.transport
 
 import io.jsonrpc4k.core.BoundedDispatchPolicy
 import io.jsonrpc4k.core.Connection
+import io.jsonrpc4k.core.ConnectionState
 import io.jsonrpc4k.core.InboundResourceLimits
+import io.jsonrpc4k.core.OutboundResourceLimits
 import io.jsonrpc4k.transport.Transport
 import io.lsp4k.client.CLIENT_CONTROL_NOTIFICATIONS
 import kotlinx.coroutines.CompletableDeferred
@@ -12,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,6 +32,7 @@ internal class SessionLifecycle(
     parent: CoroutineScope,
     policy: BoundedDispatchPolicy,
     limits: InboundResourceLimits?,
+    outboundLimits: OutboundResourceLimits? = null,
 ) {
     private data class End(
         val cause: Throwable?,
@@ -38,10 +42,11 @@ internal class SessionLifecycle(
     private val scope = CoroutineScope(parent.coroutineContext + job)
     private val sessionPolicy = policy.copy(controlNotifications = policy.controlNotifications + CLIENT_CONTROL_NOTIFICATIONS)
     val connection =
-        if (limits == null) {
-            Connection(policy = sessionPolicy, scope = scope)
-        } else {
-            Connection(policy = sessionPolicy, limits = limits, scope = scope)
+        when {
+            outboundLimits != null ->
+                Connection(policy = sessionPolicy, inboundLimits = limits, outboundLimits = outboundLimits, scope = scope)
+            limits != null -> Connection(policy = sessionPolicy, limits = limits, scope = scope)
+            else -> Connection(policy = sessionPolicy, scope = scope)
         }
     private val end = MutableStateFlow<End?>(null)
     private val terminated = CompletableDeferred<Throwable?>()
@@ -54,6 +59,10 @@ internal class SessionLifecycle(
     }
 
     fun start(transport: Transport) {
+        scope.launch {
+            val state = connection.state.first { it !is ConnectionState.Open }
+            if (state is ConnectionState.Failed) finish(state.cause)
+        }
         scope.launch {
             runPump {
                 transport.incoming.collect { connection.receive(it) }
@@ -102,7 +111,8 @@ internal class SessionLifecycle(
     suspend fun awaitTermination(): Throwable? = terminated.await()
 
     private fun finish(cause: Throwable?) {
-        if (end.compareAndSet(null, End(cause))) {
+        val terminalCause = (connection.state.value as? ConnectionState.Failed)?.cause ?: cause
+        if (end.compareAndSet(null, End(terminalCause))) {
             connection.close()
             job.cancel()
         }
