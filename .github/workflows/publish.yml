@@ -24,7 +24,7 @@ defaults:
 jobs:
   publish:
     name: Publish
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     timeout-minutes: 25
     permissions:
       contents: read
@@ -32,22 +32,25 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: lsp4k
           fetch-depth: 1
           persist-credentials: false
 
       - name: Set up JDK
-        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: ${{ env.JAVA_DISTRIBUTION }}
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@f29f5a9d7b09a7c6b29859002d29d24e1674c884 # v5.0.1
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
         with:
           cache-disabled: true
+
+      - name: Show Xcode
+        run: xcrun xcodebuild -version
 
       - name: Select tagged publication version
         id: version
@@ -73,6 +76,7 @@ jobs:
           fi
           ./gradlew publishAllPublicationsToPreflightRepository --refresh-dependencies \
             -Plsp4k.useLocalJsonrpc4k=false -Pjsonrpc4k.repository=github \
+            -Plsp4k.enableAppleTargets=true \
             --init-script tools/ci/release-dependency-guard.init.gradle.kts \
             --init-script tools/ci/publication-preflight.init.gradle.kts "${publication_args[@]}"
         env:
@@ -87,6 +91,7 @@ jobs:
           fi
           ./gradlew publishAllPublicationsToGitHubPackagesRepository \
             -Plsp4k.useLocalJsonrpc4k=false -Pjsonrpc4k.repository=github \
+            -Plsp4k.enableAppleTargets=true \
             --init-script tools/ci/release-dependency-guard.init.gradle.kts "${publication_args[@]}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
