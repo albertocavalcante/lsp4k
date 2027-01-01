@@ -7,6 +7,7 @@ import io.lsp4k.protocol.Either
 import io.lsp4k.protocol.Either3
 import io.lsp4k.protocol.InlayHintOptions
 import io.lsp4k.protocol.InlayHintRegistrationOptions
+import io.lsp4k.protocol.InlineCompletionOptions
 import io.lsp4k.protocol.InlineValueOptions
 import io.lsp4k.protocol.InlineValueRegistrationOptions
 import io.lsp4k.protocol.LinkedEditingRangeOptions
@@ -66,6 +67,11 @@ public fun ServerCapabilitiesBuilder.provideInlineValue(options: InlineValueOpti
 /** Advertises `textDocument/inlineValue` as a registration with the given [registration] options (selector and id). */
 public fun ServerCapabilitiesBuilder.provideInlineValue(registration: InlineValueRegistrationOptions) {
     forms.inlineValue = Either3.third(registration)
+}
+
+/** Advertises `textDocument/inlineCompletion` with the given [options] instead of the boolean flag. */
+public fun ServerCapabilitiesBuilder.provideInlineCompletion(options: InlineCompletionOptions) {
+    forms.inlineCompletion = Either.right(options)
 }
 
 /** Advertises `textDocument/inlayHint` with the given [options] instead of the boolean flag. */
