@@ -76,23 +76,24 @@ lsp4k implements [LSP 3.18](https://microsoft.github.io/language-server-protocol
 including its proposed (still unfinalized) items such as inline completion, text document content and
 `rangesFormatting`. Proposed items follow the published meta model and can change when the specification does.
 
-Conformance is checked against the specification's machine-readable `metaModel.json`: the server and client API
-coverage tests compare the handler hooks and typed calls with the method list taken from the 3.18 meta model
-(`MetaModelMethods` in the `lsp4k-server` tests), so a method missing from either side fails `./gradlew check`.
-The meta model's structures are not yet diffed against the `lsp4k-protocol` types automatically.
+Conformance is checked against the vendored LSP 3.18 `metaModel.json` during `./gradlew check`:
+`MetaModelConformanceTest` (`lsp4k-protocol`) verifies every structure, enumeration, type alias, request and
+notification against its lsp4k serializer with an empty ratcheting allow-list, and `MethodCoverageTest`
+(`lsp4k-server`) checks that every method has the server and client hooks or calls required by its direction.
+See [Specification conformance](#specification-conformance) below for details.
 
 ### Targets
 
 | Target | What CI does |
 |--------|--------------|
-| JVM (toolchain 17, published for Java 17) | Runs all tests, including the end-to-end TCP session test (`TcpEndToEndTest`), on Linux, plus Linux ARM64 and Windows ARM64 runners; a separate job builds a Java 17 consumer |
-| JS (Node.js, browser) | `./gradlew check` on the Linux job; Node.js tests also run on the Linux ARM64 and Windows ARM64 jobs |
+| JVM (toolchain 17, published for Java 17) | Runs all tests, including the loopback TCP (`TcpEndToEndTest`, `MultiClientTcpEndToEndTest`) and child-process stdio (`StdioProcessEndToEndTest`) end-to-end session tests, on Linux, plus Linux ARM64 and Windows ARM64 runners; a separate job builds a Java 17 consumer |
+| JS (Node.js, browser) | `./gradlew check` on Linux runs browser and Node.js tests for `lsp4k-server` and `lsp4k-client` (`lsp4k-protocol` disables `jsBrowserTest` and is covered by Node.js); Node.js tests also run on the Linux ARM64 and Windows ARM64 jobs |
 | macOS native (`macosArm64`, `macosX64`) | `./gradlew check` on a macOS runner with Apple targets enabled |
 | `linuxX64` | Tests run on the Linux job |
 | `linuxArm64` | Cross-linked on x64 Linux; the test executables run on a Linux ARM64 runner |
 | `mingwX64` (Windows) | Tests run on a Windows x64 runner; the same executables run on a Windows ARM64 runner under x64 emulation |
 
-The end-to-end session test is JVM only.
+The end-to-end session tests are JVM only.
 
 #### Platform support
 
@@ -160,7 +161,9 @@ Calls to the client are grouped the same way: `client.window` (`showMessage`, `s
 `workspaceFolders`, every refresh request), `client.textDocument.publishDiagnostics`, `client.registration`
 (`registerCapability`, `unregisterCapability`, and a `register` helper returning a handle that unregisters),
 plus `telemetryEvent`, `logTrace` (filtered by the trace level from `initialize` and `$/setTrace`), `progress`
-and `cancelRequest`.
+and `cancelRequest`. For custom server-to-client extension methods outside the standard namespaces, use
+`client.notify(...)` and `client.request(...)`, which provide both raw `JsonElement?` and typed `KSerializer`
+overloads.
 
 ```kotlin
 appScope.launch {
@@ -177,8 +180,9 @@ appScope.launch {
 
 Inbound messages are dispatched concurrently with bounded limits (jsonrpc4k `BoundedDispatchPolicy`; the
 default allows 16 running request handlers and 1024 queued messages, with a 5 second drain timeout). Pass
-`policy = ...` and optionally `inboundLimits = ...` to `start` to change them; `BoundedDispatchPolicy(1, 1024)`
-runs one request at a time. The same holds for `languageClient {}.start(...)`.
+`policy = ...`, `inboundLimits = ...` (`InboundResourceLimits`), and `outboundLimits = ...`
+(`OutboundResourceLimits`) to `start` to configure dispatch, framed input, and framed output limits;
+`BoundedDispatchPolicy(1, 1024)` runs one request at a time. The same holds for `languageClient {}.start(...)`.
 
 - Requests run concurrently. A request that arrives while the queue is full is answered with a server busy error.
 - Notifications are barriers: every earlier request finishes before a notification runs, and later messages
@@ -271,7 +275,11 @@ passes the value to `TextDocuments(encoding)`; `TextDocuments(params, preference
 
 `lsp4k-client` covers every LSP 3.18 method in both directions. Calls to the server are grouped by
 namespace on `session.server`; handlers for server requests and notifications are registered by
-namespace in the `languageClient` DSL.
+namespace in the `languageClient` DSL. For custom client-to-server extension methods, `session.server.notify(...)`
+and `session.server.request(...)` provide both raw `JsonElement?` and typed `KSerializer` overloads (alongside
+`onRequest` and `onNotification` in the `languageClient` DSL for custom server-to-client methods). Like
+server sessions, `config.start(transport, ...)` accepts `policy = ...`, `inboundLimits = ...`, and
+`outboundLimits = ...`.
 
 ```kotlin
 val config = languageClient {
@@ -298,7 +306,11 @@ val tokens = session.server.insights.semanticTokensFull(SemanticTokensParams(doc
 session.shutdown()
 ```
 
-Progress arrives as flows keyed by token. Start collecting before the request that carries the token:
+Progress arrives as flows keyed by token (`session.progress`, backed by `ProgressStreams`). Per-token
+streams (`values`, `partialResults`, `workDone`) buffer early notifications that arrive before the first
+subscriber attaches (up to `BUFFER_CAPACITY`, 1024 values per token, across at most `MAX_BUFFERED_TOKENS`,
+256 FIFO-evicted unsubscribed tokens) and replay them in wire order before live updates. Even with early
+buffering, subscribing before sending the request that carries the token avoids buffer overflow or eviction:
 
 ```kotlin
 val locations = async(start = CoroutineStart.UNDISPATCHED) {
@@ -368,8 +380,8 @@ your sibling jsonrpc4k.
 - `MetaModelConformanceTest` (`lsp4k-protocol`) maps every structure, enumeration, type alias, request and
   notification to its lsp4k serializer through an explicit table, then checks JSON property names, optionality,
   nullability, enumeration values, method directions and wire round trips under the production `Json`
-  configuration. Known gaps belong in `conformance-allowlist.txt` next to the meta model; the test fails for a
-  violation that is not listed and for a listed one that no longer occurs.
+  configuration. Known gaps belong in `conformance-allowlist.txt` next to the meta model (currently empty);
+  the test fails for a violation that is not listed and for a listed one that no longer occurs.
 - `MethodCoverageTest` (`lsp4k-server`) checks that every method has a server hook and a client call, or a server
   call and a client hook, as its direction requires.
 
