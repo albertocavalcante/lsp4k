@@ -7,24 +7,33 @@ package io.lsp4k.protocol
  * A `\r\n` pair is a single terminator, never two.
  */
 public object LineEndings {
+    private const val INITIAL_LINE_CAPACITY = 16
+
     /**
      * Returns the UTF-16 offset at which each line of [text] starts.
      * The first entry is always `0`; a trailing terminator yields a final empty line.
      */
     public fun lineStarts(text: CharSequence): IntArray {
-        val starts = mutableListOf(0)
+        val length = text.length
+        if (length == 0) return intArrayOf(0)
+        var starts = IntArray(INITIAL_LINE_CAPACITY)
+        starts[0] = 0
+        var count = 1
         var i = 0
-        while (i < text.length) {
+        while (i < length) {
             val c = text[i]
-            if (c == '\r' && i + 1 < text.length && text[i + 1] == '\n') {
-                i++
-            }
-            if (c == '\r' || c == '\n') {
-                starts.add(i + 1)
+            if (c == '\n' || c == '\r') {
+                if (c == '\r' && i + 1 < length && text[i + 1] == '\n') {
+                    i++
+                }
+                if (count == starts.size) {
+                    starts = starts.copyOf(starts.size * 2)
+                }
+                starts[count++] = i + 1
             }
             i++
         }
-        return starts.toIntArray()
+        return if (count == starts.size) starts else starts.copyOf(count)
     }
 
     /**
@@ -52,10 +61,6 @@ public object LineEndings {
  * - An unknown [PositionEncodingKind] is treated as UTF-16, the mandatory default.
  */
 public object PositionEncodings {
-    private const val SUPPLEMENTARY_BASE = 0x10000
-    private const val HIGH_SURROGATE_MIN = 0xD800
-    private const val LOW_SURROGATE_MIN = 0xDC00
-    private const val SURROGATE_SHIFT = 10
     private const val UTF8_ONE_BYTE_LIMIT = 0x80
     private const val UTF8_TWO_BYTE_LIMIT = 0x800
 
@@ -66,16 +71,37 @@ public object PositionEncodings {
         line: String,
         character: Int,
         encoding: PositionEncodingKind,
+    ): Int = toUtf16Index(line, 0, line.length, character, encoding)
+
+    /**
+     * Converts [character], expressed in [encoding], to a UTF-16 offset relative to [lineStart]
+     * within the slice `text[lineStart, lineEnd)` (a single line without its terminator).
+     *
+     * @throws IllegalArgumentException if [lineStart] or [lineEnd] are out of bounds for [text].
+     */
+    public fun toUtf16Index(
+        text: CharSequence,
+        lineStart: Int,
+        lineEnd: Int,
+        character: Int,
+        encoding: PositionEncodingKind,
     ): Int {
-        var index = 0
+        requireSlice(text, lineStart, lineEnd)
+        if (encoding != PositionEncodingKind.UTF8 && encoding != PositionEncodingKind.UTF32) {
+            return snapUtf16Offset(text, lineStart, lineEnd, character)
+        }
+        if (character <= 0) return 0
+        var i = lineStart
         var units = 0
-        while (index < line.length && units < character) {
-            val width = unitWidth(codePointOf(line, index), encoding)
+        while (i < lineEnd && units < character) {
+            val c = text[i]
+            val isPair = c.isHighSurrogate() && i + 1 < lineEnd && text[i + 1].isLowSurrogate()
+            val width = if (encoding == PositionEncodingKind.UTF32) 1 else utf8Width(c, isPair)
             if (units + width > character) break
             units += width
-            index += codePointLength(line, index)
+            i += if (isPair) 2 else 1
         }
-        return index
+        return i - lineStart
     }
 
     /**
@@ -85,14 +111,34 @@ public object PositionEncodings {
         line: String,
         index: Int,
         encoding: PositionEncodingKind,
+    ): Int = fromUtf16Index(line, 0, line.length, index, encoding)
+
+    /**
+     * Converts a UTF-16 [index] relative to [lineStart] within the slice `text[lineStart, lineEnd)`
+     * (a single line without its terminator) to a character offset in [encoding].
+     *
+     * @throws IllegalArgumentException if [lineStart] or [lineEnd] are out of bounds for [text].
+     */
+    public fun fromUtf16Index(
+        text: CharSequence,
+        lineStart: Int,
+        lineEnd: Int,
+        index: Int,
+        encoding: PositionEncodingKind,
     ): Int {
-        val limit = index.coerceIn(0, line.length)
-        var i = 0
+        requireSlice(text, lineStart, lineEnd)
+        if (encoding != PositionEncodingKind.UTF8 && encoding != PositionEncodingKind.UTF32) {
+            return snapUtf16Offset(text, lineStart, lineEnd, index)
+        }
+        val limit = lineStart + index.coerceIn(0, lineEnd - lineStart)
+        var i = lineStart
         var units = 0
         while (i < limit) {
-            val length = codePointLength(line, i)
+            val c = text[i]
+            val isPair = c.isHighSurrogate() && i + 1 < lineEnd && text[i + 1].isLowSurrogate()
+            val length = if (isPair) 2 else 1
             if (i + length > limit) break
-            units += unitWidth(codePointOf(line, i), encoding)
+            units += if (encoding == PositionEncodingKind.UTF32) 1 else utf8Width(c, isPair)
             i += length
         }
         return units
@@ -116,39 +162,40 @@ public object PositionEncodings {
         encoding: PositionEncodingKind,
     ): Int = fromUtf16Index(line, line.length, encoding)
 
-    private fun codePointLength(
-        text: String,
-        index: Int,
-    ): Int = if (text[index].isHighSurrogate() && index + 1 < text.length && text[index + 1].isLowSurrogate()) 2 else 1
-
-    private fun codePointOf(
-        text: String,
-        index: Int,
-    ): Int {
-        val high = text[index]
-        return if (codePointLength(text, index) == 2) {
-            SUPPLEMENTARY_BASE + ((high.code - HIGH_SURROGATE_MIN) shl SURROGATE_SHIFT) +
-                (text[index + 1].code - LOW_SURROGATE_MIN)
-        } else {
-            high.code
+    private fun requireSlice(
+        text: CharSequence,
+        lineStart: Int,
+        lineEnd: Int,
+    ) {
+        require(lineStart >= 0 && lineEnd >= lineStart && lineEnd <= text.length) {
+            "Invalid slice [$lineStart, $lineEnd) for text of length ${text.length}"
         }
     }
 
-    private fun unitWidth(
-        codePoint: Int,
-        encoding: PositionEncodingKind,
-    ): Int =
-        when (encoding) {
-            PositionEncodingKind.UTF32 -> 1
-            PositionEncodingKind.UTF8 -> utf8Width(codePoint)
-            else -> if (codePoint >= SUPPLEMENTARY_BASE) 2 else 1
+    private fun snapUtf16Offset(
+        text: CharSequence,
+        lineStart: Int,
+        lineEnd: Int,
+        offset: Int,
+    ): Int {
+        if (offset <= 0) return 0
+        val lineLength = lineEnd - lineStart
+        if (offset >= lineLength) return lineLength
+        return if (text[lineStart + offset].isLowSurrogate() && text[lineStart + offset - 1].isHighSurrogate()) {
+            offset - 1
+        } else {
+            offset
         }
+    }
 
-    private fun utf8Width(codePoint: Int): Int =
+    private fun utf8Width(
+        char: Char,
+        isSurrogatePair: Boolean,
+    ): Int =
         when {
-            codePoint < UTF8_ONE_BYTE_LIMIT -> 1
-            codePoint < UTF8_TWO_BYTE_LIMIT -> 2
-            codePoint < SUPPLEMENTARY_BASE -> 3
-            else -> 4
+            isSurrogatePair -> 4
+            char.code < UTF8_ONE_BYTE_LIMIT -> 1
+            char.code < UTF8_TWO_BYTE_LIMIT -> 2
+            else -> 3
         }
 }

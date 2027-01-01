@@ -354,4 +354,111 @@ class TextDocumentsTest {
             doc.positionAt(0) shouldBe Position(0, 0)
             doc.offsetAt(Position(0, 4)) shouldBe 0
         }
+
+    @Test
+    fun `incremental edits before a full replacement are superseded`() =
+        runTest {
+            val docs = manager("alpha\nbeta\ngamma")
+            docs.edit(
+                2,
+                replace(range(0, 0, 0, 5), "ALPHA"),
+                replace(range(1, 0, 1, 4), "BETA"),
+                TextDocumentContentChangeEvent(text = "fresh\nstart"),
+            ) shouldBe ChangeResult.APPLIED
+            docs.text() shouldBe "fresh\nstart"
+            docs.version(uri) shouldBe 2
+            docs.get(uri)?.lineCount shouldBe 2
+            docs.get(uri)?.lineText(1) shouldBe "start"
+        }
+
+    @Test
+    fun `multiple full replacements keep the last one and subsequent incrementals`() =
+        runTest {
+            val docs = manager("initial")
+            docs.edit(
+                2,
+                replace(range(0, 0, 0, 7), "ignored"),
+                TextDocumentContentChangeEvent(text = "first full"),
+                replace(range(0, 0, 0, 5), "FIRST"),
+                TextDocumentContentChangeEvent(text = "one\ntwo\nthree"),
+                replace(range(1, 0, 1, 3), "TWO"),
+                replace(range(2, 5, 2, 5), "!"),
+            ) shouldBe ChangeResult.APPLIED
+            docs.text() shouldBe "one\nTWO\nthree!"
+            docs.version(uri) shouldBe 2
+        }
+
+    @Test
+    fun `sequential multiline incremental edits apply against updated line starts`() =
+        runTest {
+            val docs = manager("line1\nline2\nline3")
+            docs.edit(
+                2,
+                replace(range(0, 5, 0, 5), "\ninserted"),
+                replace(range(1, 0, 1, 8), "INSERTED"),
+                replace(range(2, 0, 3, 5), "tail"),
+            ) shouldBe ChangeResult.APPLIED
+            docs.text() shouldBe "line1\nINSERTED\ntail"
+            val doc = docs.get(uri)!!
+            doc.lineCount shouldBe 3
+            doc.offsetAt(Position(2, 4)) shouldBe doc.text.length
+            doc.positionAt(doc.text.length) shouldBe Position(2, 4)
+        }
+
+    @Test
+    fun `sequential incremental edits that form and split crlf keep line starts exact`() =
+        runTest {
+            val docs = manager("a\rX\nb")
+            docs.edit(
+                2,
+                replace(range(1, 0, 1, 1), ""),
+                replace(range(1, 0, 1, 1), "B"),
+            ) shouldBe ChangeResult.APPLIED
+            docs.text() shouldBe "a\r\nB"
+            docs.get(uri)?.lineCount shouldBe 2
+            docs.get(uri)?.lineText(0) shouldBe "a"
+            docs.get(uri)?.lineText(1) shouldBe "B"
+        }
+
+    @Test
+    fun `empty change list preserves line index and leaves earlier snapshot unchanged`() =
+        runTest {
+            val docs = manager("first\r\nsecond\nthird")
+            val before = docs.get(uri)!!
+            docs.edit(5) shouldBe ChangeResult.APPLIED
+            val after = docs.get(uri)!!
+            before.version shouldBe 1
+            after.version shouldBe 5
+            after.text shouldBe before.text
+            after.lineCount shouldBe 3
+            after.lineText(1) shouldBe "second"
+            after.offsetAt(Position(2, 3)) shouldBe before.offsetAt(Position(2, 3))
+            after.positionAt(15) shouldBe before.positionAt(15)
+        }
+
+    @Test
+    fun `offsetAt and positionAt snap surrogate pairs on multiline documents across encodings`() =
+        runTest {
+            val content = "hi\n😀x😀\r\nend"
+            val u16 = manager(content, PositionEncodingKind.UTF16).get(uri)!!
+            val u8 = manager(content, PositionEncodingKind.UTF8).get(uri)!!
+            val u32 = manager(content, PositionEncodingKind.UTF32).get(uri)!!
+
+            // Line 1 starts at UTF-16 offset 3: "😀" at [3,5), "x" at 5, "😀" at [6,8)
+            u16.offsetAt(Position(1, 1)) shouldBe 3
+            u16.offsetAt(Position(1, 2)) shouldBe 5
+            u16.offsetAt(Position(1, 4)) shouldBe 6
+            u16.positionAt(4) shouldBe Position(1, 0)
+            u16.positionAt(7) shouldBe Position(1, 3)
+
+            u8.offsetAt(Position(1, 2)) shouldBe 3
+            u8.offsetAt(Position(1, 4)) shouldBe 5
+            u8.positionAt(4) shouldBe Position(1, 0)
+            u8.positionAt(7) shouldBe Position(1, 5)
+
+            u32.offsetAt(Position(1, 1)) shouldBe 5
+            u32.offsetAt(Position(1, 2)) shouldBe 6
+            u32.positionAt(4) shouldBe Position(1, 0)
+            u32.positionAt(7) shouldBe Position(1, 2)
+        }
 }

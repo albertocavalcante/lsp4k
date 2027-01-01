@@ -1,5 +1,6 @@
 package io.lsp4k.protocol
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import kotlin.test.Test
 
@@ -121,4 +122,202 @@ class PositionEncodingTest {
         LineEndings.terminatorLength("a") shouldBe 0
         LineEndings.terminatorLength("") shouldBe 0
     }
+
+    @Test
+    fun `utf16 fast path matches reference scan across surrogates and edge cases`() {
+        val custom = PositionEncodingKind("x-custom")
+        val samples =
+            listOf(
+                "",
+                "a",
+                "hello world",
+                "aé€中b",
+                "😀",
+                "😀a",
+                "a😀",
+                "a😀b",
+                "😀😀𝄞",
+                line,
+                "\uD83D",
+                "\uDE00",
+                "\uD83Da",
+                "a\uDE00",
+                "\uDE00\uD83D",
+                "\uD83D\uD83D\uDE00",
+                "\uD83D\uDE00\uDE00",
+                "\uD834x\uDD1E",
+            )
+        val encodings = listOf(u16, u8, u32, custom)
+        for (sample in samples) {
+            for (encoding in encodings) {
+                for (offset in -2..(sample.length * 4 + 2)) {
+                    PositionEncodings.toUtf16Index(sample, offset, encoding) shouldBe
+                        referenceToUtf16Index(sample, offset, encoding)
+                    PositionEncodings.fromUtf16Index(sample, offset, encoding) shouldBe
+                        referenceFromUtf16Index(sample, offset, encoding)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `slice overloads match string overloads inside multiline text`() {
+        val document = "prefix\n$line\r\n😀mid😀\r\uD83Da\uDE00\n"
+        val starts = LineEndings.lineStarts(document)
+        val encodings = listOf(u16, u8, u32, PositionEncodingKind("x-custom"))
+        val charSeq = StringBuilder(document)
+
+        for (lineIndex in starts.indices) {
+            val start = starts[lineIndex]
+            val rawEnd = if (lineIndex + 1 < starts.size) starts[lineIndex + 1] else document.length
+            val sliceText = document.substring(start, rawEnd)
+            val end = rawEnd - LineEndings.terminatorLength(sliceText)
+            val expectedLine = document.substring(start, end)
+
+            for (encoding in encodings) {
+                for (offset in -2..(expectedLine.length * 4 + 2)) {
+                    PositionEncodings.toUtf16Index(charSeq, start, end, offset, encoding) shouldBe
+                        PositionEncodings.toUtf16Index(expectedLine, offset, encoding)
+                    PositionEncodings.fromUtf16Index(charSeq, start, end, offset, encoding) shouldBe
+                        PositionEncodings.fromUtf16Index(expectedLine, offset, encoding)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `slice overloads never read across slice boundaries`() {
+        // Slice splits a surrogate pair in the surrounding string: "a" + high | low + "b"
+        val surrounding = "a\uD83D\uDE00b"
+        val encodings = listOf(u16, u8, u32)
+        for (encoding in encodings) {
+            // Left slice [0, 2) is "a\uD83D" (ends with lone high surrogate)
+            for (offset in -1..10) {
+                PositionEncodings.toUtf16Index(surrounding, 0, 2, offset, encoding) shouldBe
+                    PositionEncodings.toUtf16Index("a\uD83D", offset, encoding)
+                PositionEncodings.fromUtf16Index(surrounding, 0, 2, offset, encoding) shouldBe
+                    PositionEncodings.fromUtf16Index("a\uD83D", offset, encoding)
+            }
+            // Right slice [2, 4) is "\uDE00b" (starts with lone low surrogate)
+            for (offset in -1..10) {
+                PositionEncodings.toUtf16Index(surrounding, 2, 4, offset, encoding) shouldBe
+                    PositionEncodings.toUtf16Index("\uDE00b", offset, encoding)
+                PositionEncodings.fromUtf16Index(surrounding, 2, 4, offset, encoding) shouldBe
+                    PositionEncodings.fromUtf16Index("\uDE00b", offset, encoding)
+            }
+        }
+    }
+
+    @Test
+    fun `slice overloads reject out of bounds indices`() {
+        shouldThrow<IllegalArgumentException> {
+            PositionEncodings.toUtf16Index("abc", -1, 2, 0, u16)
+        }
+        shouldThrow<IllegalArgumentException> {
+            PositionEncodings.toUtf16Index("abc", 2, 1, 0, u16)
+        }
+        shouldThrow<IllegalArgumentException> {
+            PositionEncodings.toUtf16Index("abc", 0, 4, 0, u16)
+        }
+        shouldThrow<IllegalArgumentException> {
+            PositionEncodings.fromUtf16Index("abc", -1, 2, 0, u8)
+        }
+        shouldThrow<IllegalArgumentException> {
+            PositionEncodings.fromUtf16Index("abc", 3, 2, 0, u8)
+        }
+        shouldThrow<IllegalArgumentException> {
+            PositionEncodings.fromUtf16Index("abc", 0, 4, 0, u32)
+        }
+    }
+
+    @Test
+    fun `line starts grows primitive buffer past initial capacity`() {
+        // Exact initial capacity boundary (16 lines = 15 terminators)
+        val sixteenLines = (0 until 15).joinToString(separator = "\n", postfix = "\n") { "x" }
+        LineEndings.lineStarts(sixteenLines).toList() shouldBe List(16) { it * 2 }
+
+        // Large document exceeding 1000 lines with mixed lf crlf and lone cr terminators
+        val builder = StringBuilder()
+        val expected = mutableListOf(0)
+        val lineTotal = 1500
+        for (i in 0 until lineTotal) {
+            builder.append("line")
+            builder.append(i)
+            val terminator =
+                when (i % 3) {
+                    0 -> "\n"
+                    1 -> "\r\n"
+                    else -> "\r"
+                }
+            builder.append(terminator)
+            expected.add(builder.length)
+        }
+        LineEndings.lineStarts(builder).toList() shouldBe expected
+    }
+
+    private fun referenceToUtf16Index(
+        text: String,
+        character: Int,
+        encoding: PositionEncodingKind,
+    ): Int {
+        var index = 0
+        var units = 0
+        while (index < text.length && units < character) {
+            val len = referenceCodePointLength(text, index)
+            val width = referenceUnitWidth(referenceCodePoint(text, index, len), encoding)
+            if (units + width > character) break
+            units += width
+            index += len
+        }
+        return index
+    }
+
+    private fun referenceFromUtf16Index(
+        text: String,
+        index: Int,
+        encoding: PositionEncodingKind,
+    ): Int {
+        val limit = index.coerceIn(0, text.length)
+        var i = 0
+        var units = 0
+        while (i < limit) {
+            val len = referenceCodePointLength(text, i)
+            if (i + len > limit) break
+            units += referenceUnitWidth(referenceCodePoint(text, i, len), encoding)
+            i += len
+        }
+        return units
+    }
+
+    private fun referenceCodePointLength(
+        text: String,
+        index: Int,
+    ): Int = if (text[index].isHighSurrogate() && index + 1 < text.length && text[index + 1].isLowSurrogate()) 2 else 1
+
+    private fun referenceCodePoint(
+        text: String,
+        index: Int,
+        len: Int,
+    ): Int =
+        if (len == 2) {
+            0x10000 + ((text[index].code - 0xD800) shl 10) + (text[index + 1].code - 0xDC00)
+        } else {
+            text[index].code
+        }
+
+    private fun referenceUnitWidth(
+        codePoint: Int,
+        encoding: PositionEncodingKind,
+    ): Int =
+        when (encoding) {
+            PositionEncodingKind.UTF32 -> 1
+            PositionEncodingKind.UTF8 ->
+                when {
+                    codePoint < 0x80 -> 1
+                    codePoint < 0x800 -> 2
+                    codePoint < 0x10000 -> 3
+                    else -> 4
+                }
+            else -> if (codePoint >= 0x10000) 2 else 1
+        }
 }
