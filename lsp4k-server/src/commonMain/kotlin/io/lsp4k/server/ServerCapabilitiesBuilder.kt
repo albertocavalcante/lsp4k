@@ -139,40 +139,43 @@ public class ServerCapabilitiesBuilder internal constructor() {
 
     private fun Boolean.toEither3(): Either3<Boolean, Nothing, Nothing>? = if (this) Either3.first(true) else null
 
+    private fun <T> Either<Boolean, T>?.orFlag(flag: Boolean): Either<Boolean, T>? = this ?: flag.toEither()
+
     internal fun build(): ServerCapabilities = withLanguageForms(withNavigationForms(baseCapabilities()))
 
     private fun baseCapabilities(): ServerCapabilities =
         ServerCapabilities(
             positionEncoding = positionEncoding,
             textDocumentSync =
-                textDocumentSync?.let {
-                    Either.right(
-                        TextDocumentSyncOptions(
-                            openClose = true,
-                            change = it,
-                            save = Either.right(SaveOptions(includeText = false)),
-                        ),
-                    )
-                },
+                forms.textDocumentSync
+                    ?: textDocumentSync?.let {
+                        Either.right(
+                            TextDocumentSyncOptions(
+                                openClose = true,
+                                change = it,
+                                save = Either.right(SaveOptions(includeText = false)),
+                            ),
+                        )
+                    },
             notebookDocumentSync = forms.notebookDocumentSync ?: notebookDocumentSync?.let { Either.left(it) },
             completionProvider = completionProvider,
-            hoverProvider = hoverProvider.toEither(),
+            hoverProvider = forms.hover.orFlag(hoverProvider),
             signatureHelpProvider = signatureHelpProvider,
-            definitionProvider = definitionProvider.toEither(),
-            referencesProvider = referencesProvider.toEither(),
-            documentHighlightProvider = documentHighlightProvider.toEither(),
-            documentSymbolProvider = documentSymbolProvider.toEither(),
-            codeActionProvider = codeActionProvider.toEither(),
+            definitionProvider = forms.definition.orFlag(definitionProvider),
+            referencesProvider = forms.references.orFlag(referencesProvider),
+            documentHighlightProvider = forms.documentHighlight.orFlag(documentHighlightProvider),
+            documentSymbolProvider = forms.documentSymbol.orFlag(documentSymbolProvider),
+            codeActionProvider = forms.codeAction.orFlag(codeActionProvider),
             codeLensProvider = codeLensProvider,
             documentLinkProvider = documentLinkProvider,
-            documentFormattingProvider = documentFormattingProvider.toEither(),
-            documentRangeFormattingProvider = documentRangeFormattingProvider.toEither(),
+            documentFormattingProvider = forms.documentFormatting.orFlag(documentFormattingProvider),
+            documentRangeFormattingProvider = forms.documentRangeFormatting.orFlag(documentRangeFormattingProvider),
             documentOnTypeFormattingProvider = documentOnTypeFormattingProvider,
-            renameProvider = renameProvider.toEither(),
+            renameProvider = forms.rename.orFlag(renameProvider),
             semanticTokensProvider = forms.semanticTokens ?: semanticTokensProvider?.let { Either.left(it) },
-            inlineCompletionProvider = inlineCompletionProvider.toEither(),
+            inlineCompletionProvider = forms.inlineCompletion.orFlag(inlineCompletionProvider),
             diagnosticProvider = forms.diagnostic ?: diagnosticProvider?.let { Either.left(it) },
-            workspaceSymbolProvider = workspaceSymbolProvider.toEither(),
+            workspaceSymbolProvider = forms.workspaceSymbol.orFlag(workspaceSymbolProvider),
             executeCommandProvider = executeCommandProvider,
             workspace = workspace,
             experimental = experimental,
