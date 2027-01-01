@@ -130,4 +130,36 @@ class EndOfInputDrainTest {
             assertTrue(written.isCompleted, "the response was written before the session ended")
             assertTrue("\"id\":1" in written.await(), "unexpected frame: ${written.await()}")
         }
+
+    @Test
+    fun `a zero drain timeout cancels a running request at the end of input and still writes RequestCancelled`() =
+        runTest {
+            val entered = CompletableDeferred<Unit>()
+            val cancelled = CompletableDeferred<Unit>()
+            val policy = BoundedDispatchPolicy(maxConcurrentRequests = 4, maxQueuedMessages = 64, drainTimeout = Duration.ZERO)
+            val peer =
+                startPeer(backgroundScope, policy) {
+                    workspace {
+                        executeCommand {
+                            entered.complete(Unit)
+                            try {
+                                awaitCancellation()
+                            } finally {
+                                cancelled.complete(Unit)
+                            }
+                        }
+                    }
+                }
+            peer.initialize()
+
+            val (_, response) = peer.begin(LspMethods.WORKSPACE_EXECUTE_COMMAND, command)
+            entered.await()
+            val closedAt = testTimeSource.markNow()
+            peer.closeOutput()
+
+            assertEquals(ResponseError.REQUEST_CANCELLED, withTimeout(10.seconds) { response.await() }.errorCode())
+            withTimeout(10.seconds) { cancelled.await() }
+            assertNull(withTimeout(10.seconds) { peer.server.awaitTermination() })
+            assertTrue(closedAt.elapsedNow() < 1.seconds, "drain took ${closedAt.elapsedNow()} of virtual time")
+        }
 }

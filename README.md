@@ -200,13 +200,13 @@ runs one request at a time. The same holds for `languageClient {}.start(...)`.
 - When the transport's input ends, the session stops admitting messages, lets the requests and notifications
   already admitted finish, writes their responses and then ends, so a peer that closes its output right after
   its last request still receives the response. `BoundedDispatchPolicy.drainTimeout` bounds the wait; requests
-  still running then are cancelled and answered with `RequestCancelled`. Queuing those errors is bounded by the
-  same timeout, and writing the queued frames by the drain timeout but at least one second, so a transport whose
-  send blocks cannot keep the session alive; the whole drain takes at most twice the drain timeout plus the
+  still running then are cancelled and answered with `RequestCancelled`. Queuing those errors and writing the
+  queued frames are each bounded by the larger of the drain timeout and one second, so a transport whose
+  send blocks cannot keep the session alive; the whole drain takes at most the drain timeout plus twice the
   larger of the drain timeout and one second. On the client this also delays failing its pending requests to the
   server and `awaitTermination` by up to that bound after the server's output ends; pass a shorter drain timeout
-  to shorten it. A zero drain timeout cancels the running handlers at once and does not wait for their
-  `RequestCancelled` errors, which may then be dropped; responses queued before that are still written.
+  to shorten it. A zero drain timeout cancels the running handlers at once, still queues their
+  `RequestCancelled` errors and writes the queued responses within those one-second bounds.
 
 The server enforces the lifecycle: requests before `initialize` fail with `ServerNotInitialized`, a second
 `initialize` and every request after `shutdown` fail with `InvalidRequest`, notifications other than `exit`
