@@ -8,6 +8,7 @@ import io.lsp4k.protocol.ProgressToken
 import io.lsp4k.protocol.TraceValue
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonElement
+import kotlin.time.Duration
 
 /**
  * Proxy for the requests and notifications a server sends to its client, grouped by namespace:
@@ -19,7 +20,8 @@ import kotlinx.serialization.json.JsonElement
  * - [textDocument]: `textDocument/publishDiagnostics`.
  * - [registration]: `client/registerCapability` and `client/unregisterCapability`.
  *
- * `telemetry/event`, `$/logTrace`, `$/progress` and `$/cancelRequest` are members of this class.
+ * `telemetry/event`, `$/logTrace`, `$/progress` and `$/cancelRequest` are members of this class. Custom
+ * JSON-RPC notifications and requests outside the standard namespaces use [notify] and [request].
  *
  * Requests suspend until the client answers. They may be awaited inside a handler: responses bypass the
  * dispatch queue. A request whose caller is cancelled or times out is cancelled on the client with `$/cancelRequest`.
@@ -96,5 +98,53 @@ public class LanguageClient internal constructor(
      */
     public suspend fun cancelRequest(params: CancelParams) {
         sender.notify(LspMethods.CANCEL_REQUEST, params, CancelParams.serializer())
+    }
+
+    /** Sends a custom notification for [method] with optional raw [params]. */
+    public suspend fun notify(
+        method: String,
+        params: JsonElement? = null,
+    ) {
+        require(method.isNotBlank()) { "Notification method must not be blank" }
+        sender.notify(method, params)
+    }
+
+    /** Sends a custom notification for [method] with [params] encoded by [serializer]. */
+    public suspend fun <P> notify(
+        method: String,
+        params: P,
+        serializer: KSerializer<P>,
+    ) {
+        require(method.isNotBlank()) { "Notification method must not be blank" }
+        sender.notify(method, params, serializer)
+    }
+
+    /**
+     * Sends a custom request for [method] with optional raw [params] and returns its result, or null when
+     * the client answers JSON `null`.
+     */
+    public suspend fun request(
+        method: String,
+        params: JsonElement? = null,
+        timeout: Duration = DEFAULT_REQUEST_TIMEOUT,
+    ): JsonElement? {
+        require(method.isNotBlank()) { "Request method must not be blank" }
+        return sender.request(method, params, timeout)
+    }
+
+    /**
+     * Sends a custom request for [method] with [params] encoded by [paramsSerializer] and decodes the result
+     * with [resultSerializer], returning null when the client answers JSON `null`.
+     */
+    public suspend fun <P, R : Any> request(
+        method: String,
+        params: P,
+        paramsSerializer: KSerializer<P>,
+        resultSerializer: KSerializer<R>,
+        timeout: Duration = DEFAULT_REQUEST_TIMEOUT,
+    ): R? {
+        require(method.isNotBlank()) { "Request method must not be blank" }
+        val result = sender.request(method, params, paramsSerializer, timeout)
+        return sender.decodeOrNull(result, resultSerializer)
     }
 }

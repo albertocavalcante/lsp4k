@@ -5,6 +5,7 @@ import io.lsp4k.protocol.CancelParams
 import io.lsp4k.protocol.LspMethods
 import io.lsp4k.protocol.ProgressParams
 import io.lsp4k.protocol.SetTraceParams
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonElement
 
 /**
@@ -23,7 +24,8 @@ import kotlinx.serialization.json.JsonElement
  * | [window] | `window/workDoneProgress/cancel` |
  *
  * `initialize`, `initialized`, `shutdown` and `exit` belong to [LanguageClientSession] because they
- * drive the session lifecycle.
+ * drive the session lifecycle. Custom JSON-RPC notifications and requests outside the standard
+ * namespaces use [notify] and [request].
  */
 public class ServerProxy internal constructor(
     connection: Connection,
@@ -70,4 +72,49 @@ public class ServerProxy internal constructor(
      * request) is consumed by the jsonrpc4k dispatcher and has no handler hook.
      */
     public suspend fun cancelRequest(params: CancelParams): Unit = caller.notify(LspMethods.CANCEL_REQUEST, params)
+
+    /** Sends a custom notification for [method] with optional raw [params]. */
+    public suspend fun notify(
+        method: String,
+        params: JsonElement? = null,
+    ) {
+        require(method.isNotBlank()) { "Notification method must not be blank" }
+        caller.sendNotification(method, params)
+    }
+
+    /** Sends a custom notification for [method] with [params] encoded by [serializer]. */
+    public suspend fun <P> notify(
+        method: String,
+        params: P,
+        serializer: KSerializer<P>,
+    ) {
+        require(method.isNotBlank()) { "Notification method must not be blank" }
+        caller.notify(method, params, serializer)
+    }
+
+    /**
+     * Sends a custom request for [method] with optional raw [params] and returns its result, or null when
+     * the server answers JSON `null`.
+     */
+    public suspend fun request(
+        method: String,
+        params: JsonElement? = null,
+    ): JsonElement? {
+        require(method.isNotBlank()) { "Request method must not be blank" }
+        return caller.send(method, params)
+    }
+
+    /**
+     * Sends a custom request for [method] with [params] encoded by [paramsSerializer] and decodes the result
+     * with [resultSerializer], returning null when the server answers JSON `null`.
+     */
+    public suspend fun <P, R : Any> request(
+        method: String,
+        params: P,
+        paramsSerializer: KSerializer<P>,
+        resultSerializer: KSerializer<R>,
+    ): R? {
+        require(method.isNotBlank()) { "Request method must not be blank" }
+        return caller.request(method, params, paramsSerializer, resultSerializer)
+    }
 }

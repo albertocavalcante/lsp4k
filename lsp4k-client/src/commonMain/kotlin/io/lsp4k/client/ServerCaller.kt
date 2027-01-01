@@ -2,6 +2,7 @@ package io.lsp4k.client
 
 import io.jsonrpc4k.core.Connection
 import io.jsonrpc4k.core.JsonRpcCodec
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.serializer
@@ -19,7 +20,17 @@ internal class ServerCaller(
         params: P,
     ): R? {
         val result = requestRaw(method, params)
-        return if (result == null || result is JsonNull) null else json.decodeFromJsonElement(serializer<R>(), result)
+        return result?.let { json.decodeFromJsonElement(serializer<R>(), it) }
+    }
+
+    suspend fun <P, R : Any> request(
+        method: String,
+        params: P,
+        paramsSerializer: KSerializer<P>,
+        resultSerializer: KSerializer<R>,
+    ): R? {
+        val result = send(method, json.encodeToJsonElement(paramsSerializer, params))
+        return result?.let { json.decodeFromJsonElement(resultSerializer, it) }
     }
 
     suspend inline fun <reified P> requestRaw(
@@ -34,10 +45,22 @@ internal class ServerCaller(
         sendNotification(method, json.encodeToJsonElement(serializer<P>(), params))
     }
 
+    suspend fun <P> notify(
+        method: String,
+        params: P,
+        serializer: KSerializer<P>,
+    ) {
+        sendNotification(method, json.encodeToJsonElement(serializer, params))
+    }
+
+    /** Sends a request and returns its result, mapping JSON `null` to null. */
     suspend fun send(
         method: String,
         params: JsonElement?,
-    ): JsonElement? = connection.request<JsonElement>(method, params)
+    ): JsonElement? {
+        val result = connection.request<JsonElement>(method, params)
+        return if (result is JsonNull) null else result
+    }
 
     suspend fun sendNotification(
         method: String,
