@@ -91,15 +91,27 @@ public class TextDocuments(
         val id = params.textDocument
         val current = documents[id.uri] ?: return ChangeResult.UNKNOWN_DOCUMENT
         if (id.version <= current.version) return ChangeResult.STALE_VERSION
-        var updated = current.withText(id.version, current.text)
-        for (change in params.contentChanges) {
-            val range = change.range
-            updated =
-                if (range == null) {
-                    updated.withText(id.version, change.text)
-                } else {
-                    updated.withEdit(range, change.text)
-                }
+        val changes = params.contentChanges
+        if (changes.isEmpty()) {
+            documents[id.uri] = current.withVersion(id.version)
+            return ChangeResult.APPLIED
+        }
+        // Any edits prior to the last full-document replacement are completely overwritten.
+        val lastFullIndex = changes.indexOfLast { it.range == null }
+        var updated: TextDocument
+        val firstIncrementalIndex: Int
+        if (lastFullIndex >= 0) {
+            updated = current.withText(id.version, changes[lastFullIndex].text)
+            firstIncrementalIndex = lastFullIndex + 1
+        } else {
+            updated = current
+            firstIncrementalIndex = 0
+        }
+        // Per the LSP specification, each incremental change applies against the result of the previous one.
+        for (i in firstIncrementalIndex until changes.size) {
+            val change = changes[i]
+            val range = checkNotNull(change.range)
+            updated = updated.withEdit(id.version, range, change.text)
         }
         documents[id.uri] = updated
         return ChangeResult.APPLIED

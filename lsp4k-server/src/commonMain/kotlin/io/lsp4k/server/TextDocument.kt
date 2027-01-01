@@ -16,14 +16,21 @@ import io.lsp4k.protocol.Range
  * lines past the end map to the end of the text, characters past the end of a line map to the line end
  * (before its terminator), as the specification prescribes.
  */
-public class TextDocument internal constructor(
+public class TextDocument private constructor(
     public val uri: DocumentUri,
     public val languageId: String,
     public val version: Int,
     public val text: String,
-    public val encoding: PositionEncodingKind = PositionEncodingKind.UTF16,
+    public val encoding: PositionEncodingKind,
+    private val lineStarts: IntArray,
 ) {
-    private val lineStarts: IntArray = LineEndings.lineStarts(text)
+    internal constructor(
+        uri: DocumentUri,
+        languageId: String,
+        version: Int,
+        text: String,
+        encoding: PositionEncodingKind = PositionEncodingKind.UTF16,
+    ) : this(uri, languageId, version, text, encoding, LineEndings.lineStarts(text))
 
     /** Number of lines, counting a final empty line after a trailing terminator. */
     public val lineCount: Int get() = lineStarts.size
@@ -39,7 +46,8 @@ public class TextDocument internal constructor(
         if (position.line >= lineCount) return text.length
         if (position.line < 0) return 0
         val start = lineStarts[position.line]
-        return start + PositionEncodings.toUtf16Index(lineText(position.line), position.character, encoding)
+        val end = contentEnd(position.line)
+        return start + PositionEncodings.toUtf16Index(text, start, end, position.character, encoding)
     }
 
     /**
@@ -49,8 +57,10 @@ public class TextDocument internal constructor(
     public fun positionAt(offset: Int): Position {
         val clamped = offset.coerceIn(0, text.length)
         val line = lineContaining(clamped)
-        val within = (clamped - lineStarts[line]).coerceAtMost(contentEnd(line) - lineStarts[line])
-        return Position(line, PositionEncodings.fromUtf16Index(lineText(line), within, encoding))
+        val start = lineStarts[line]
+        val end = contentEnd(line)
+        val within = (clamped - start).coerceAtMost(end - start)
+        return Position(line, PositionEncodings.fromUtf16Index(text, start, end, within, encoding))
     }
 
     /** Returns the text inside [range], or the whole text when [range] is null. */
@@ -60,17 +70,27 @@ public class TextDocument internal constructor(
         return text.substring(start, end)
     }
 
+    internal fun withVersion(version: Int): TextDocument = TextDocument(uri, languageId, version, text, encoding, lineStarts)
+
     internal fun withText(
         version: Int,
         newText: String,
     ): TextDocument = TextDocument(uri, languageId, version, newText, encoding)
 
     internal fun withEdit(
+        version: Int,
         range: Range,
         replacement: String,
     ): TextDocument {
         val (start, end) = orderedOffsets(range)
-        return withText(version, text.substring(0, start) + replacement + text.substring(end))
+        if (start == 0 && end == text.length) return withText(version, replacement)
+        val newText =
+            buildString(start + replacement.length + (text.length - end)) {
+                append(text, 0, start)
+                append(replacement)
+                append(text, end, text.length)
+            }
+        return withText(version, newText)
     }
 
     private fun orderedOffsets(range: Range): Pair<Int, Int> {
