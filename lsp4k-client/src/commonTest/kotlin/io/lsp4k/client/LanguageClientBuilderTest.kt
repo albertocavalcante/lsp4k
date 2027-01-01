@@ -25,6 +25,8 @@ class LanguageClientBuilderTest {
         config.rootUri.shouldBeNull()
         config.notificationHandlers shouldBe emptyMap()
         config.requestHandlers shouldBe emptyMap()
+        config.onRequestError.shouldBeNull()
+        config.onNotificationError.shouldBeNull()
     }
 
     @Test
@@ -131,6 +133,30 @@ class LanguageClientBuilderTest {
             languageClient {
                 workspace { codeLensRefresh { } }
                 workspace { codeLensRefresh { } }
+            }
+        }
+    }
+
+    @Test
+    fun `error hooks are stored and reject duplicates`() {
+        val config =
+            languageClient {
+                onRequestError { _, _, _ -> null }
+                onNotificationError { _, _ -> }
+            }
+        config.onRequestError.shouldNotBeNull()
+        config.onNotificationError.shouldNotBeNull()
+
+        assertFailsWith<IllegalArgumentException> {
+            languageClient {
+                onRequestError { _, _, _ -> null }
+                onRequestError { _, _, _ -> null }
+            }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            languageClient {
+                onNotificationError { _, _ -> }
+                onNotificationError { _, _ -> }
             }
         }
     }

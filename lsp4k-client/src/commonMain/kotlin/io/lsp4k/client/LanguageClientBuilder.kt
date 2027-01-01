@@ -1,7 +1,9 @@
 package io.lsp4k.client
 
 import io.jsonrpc4k.core.JsonRpcCodec
+import io.jsonrpc4k.core.NotificationErrorHandler
 import io.jsonrpc4k.core.NotificationHandler
+import io.jsonrpc4k.core.RequestErrorHandler
 import io.jsonrpc4k.core.RequestHandler
 import io.lsp4k.protocol.ClientCapabilities
 import io.lsp4k.protocol.ClientInfo
@@ -19,6 +21,14 @@ public annotation class LspClientDsl
 
 /**
  * Configuration for a language client.
+ *
+ * @property clientInfo Optional name and version metadata advertised during `initialize`.
+ * @property capabilities Client capabilities advertised during `initialize`.
+ * @property rootUri Optional workspace root URI advertised during `initialize`.
+ * @property notificationHandlers Server-to-client notification handlers keyed by JSON-RPC method name.
+ * @property requestHandlers Server-to-client request handlers keyed by JSON-RPC method name.
+ * @property onRequestError Optional hook invoked when a server-to-client request handler throws an unexpected exception.
+ * @property onNotificationError Optional hook invoked when a server-to-client notification handler throws an exception.
  */
 public data class LanguageClientConfig(
     val clientInfo: ClientInfo?,
@@ -26,6 +36,8 @@ public data class LanguageClientConfig(
     val rootUri: String?,
     val notificationHandlers: Map<String, NotificationHandler>,
     val requestHandlers: Map<String, RequestHandler>,
+    val onRequestError: RequestErrorHandler? = null,
+    val onNotificationError: NotificationErrorHandler? = null,
 )
 
 /**
@@ -45,6 +57,8 @@ public class LanguageClientBuilder {
     private var rootUri: String? = null
     private val notificationHandlers = mutableMapOf<String, NotificationHandler>()
     private val requestHandlers = mutableMapOf<String, RequestHandler>()
+    private var requestErrorHandler: RequestErrorHandler? = null
+    private var notificationErrorHandler: NotificationErrorHandler? = null
     private val json = JsonRpcCodec.defaultJson
 
     /**
@@ -156,6 +170,26 @@ public class LanguageClientBuilder {
         requestHandlers.putUniqueHandler("Request", method, handler)
     }
 
+    /**
+     * Registers a hook invoked when a server-to-client request handler throws an unexpected exception.
+     *
+     * Returning a non-null [ResponseError][io.jsonrpc4k.core.ResponseError] sends that error to the server; returning
+     * `null` (or throwing from this hook) falls back to a generic internal error (-32603) without leaking exception
+     * details. [JsonRpcException][io.jsonrpc4k.core.JsonRpcException] and cancellation bypass this hook.
+     */
+    public fun onRequestError(handler: RequestErrorHandler) {
+        require(requestErrorHandler == null) { "A request error handler is already registered" }
+        requestErrorHandler = handler
+    }
+
+    /**
+     * Registers a hook invoked when a server-to-client notification handler throws an exception.
+     */
+    public fun onNotificationError(handler: NotificationErrorHandler) {
+        require(notificationErrorHandler == null) { "A notification error handler is already registered" }
+        notificationErrorHandler = handler
+    }
+
     internal fun build(): LanguageClientConfig =
         LanguageClientConfig(
             clientInfo = clientInfo,
@@ -163,6 +197,8 @@ public class LanguageClientBuilder {
             rootUri = rootUri,
             notificationHandlers = notificationHandlers.toMap(),
             requestHandlers = requestHandlers.toMap(),
+            onRequestError = requestErrorHandler,
+            onNotificationError = notificationErrorHandler,
         )
 }
 

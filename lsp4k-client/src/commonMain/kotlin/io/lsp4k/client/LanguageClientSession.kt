@@ -2,6 +2,7 @@ package io.lsp4k.client
 
 import io.jsonrpc4k.core.BoundedDispatchPolicy
 import io.jsonrpc4k.core.Connection
+import io.jsonrpc4k.core.ConnectionHooks
 import io.jsonrpc4k.core.InboundResourceLimits
 import io.jsonrpc4k.core.JsonRpcCodec
 import io.jsonrpc4k.core.NotificationHandler
@@ -195,7 +196,16 @@ public suspend fun LanguageClientConfig.start(
     inboundLimits: InboundResourceLimits? = null,
     outboundLimits: OutboundResourceLimits? = null,
 ): LanguageClientSession {
-    val lifecycle = SessionLifecycle(scope, policy, inboundLimits, outboundLimits)
+    val hooks =
+        if (onRequestError == null && onNotificationError == null) {
+            ConnectionHooks.None
+        } else {
+            ConnectionHooks(
+                onRequestError = onRequestError,
+                onNotificationError = onNotificationError,
+            )
+        }
+    val lifecycle = SessionLifecycle(scope, policy, inboundLimits, outboundLimits, hooks)
     val session = LanguageClientSession(this, lifecycle.connection, lifecycle)
     var started = false
     try {

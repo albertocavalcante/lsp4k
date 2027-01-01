@@ -7,6 +7,7 @@ kotlin {
     sourceSets {
         commonMain {
             dependencies {
+                api(libs.jsonrpc4k.core)
                 api(libs.jsonrpc4k.transport)
                 api(projects.lsp4kProtocol)
                 api(libs.kotlinx.coroutines.core)

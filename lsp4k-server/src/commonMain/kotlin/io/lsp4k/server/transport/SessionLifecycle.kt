@@ -2,6 +2,7 @@ package io.lsp4k.server.transport
 
 import io.jsonrpc4k.core.BoundedDispatchPolicy
 import io.jsonrpc4k.core.Connection
+import io.jsonrpc4k.core.ConnectionHooks
 import io.jsonrpc4k.core.ConnectionState
 import io.jsonrpc4k.core.InboundResourceLimits
 import io.jsonrpc4k.core.OutboundResourceLimits
@@ -34,6 +35,7 @@ internal class SessionLifecycle(
     policy: BoundedDispatchPolicy,
     limits: InboundResourceLimits?,
     outboundLimits: OutboundResourceLimits? = null,
+    hooks: ConnectionHooks = ConnectionHooks.None,
 ) {
     private data class End(
         val cause: Throwable?,
@@ -45,9 +47,15 @@ internal class SessionLifecycle(
     val connection =
         when {
             outboundLimits != null ->
-                Connection(policy = sessionPolicy, inboundLimits = limits, outboundLimits = outboundLimits, scope = scope)
-            limits != null -> Connection(policy = sessionPolicy, limits = limits, scope = scope)
-            else -> Connection(policy = sessionPolicy, scope = scope)
+                Connection(
+                    policy = sessionPolicy,
+                    inboundLimits = limits,
+                    outboundLimits = outboundLimits,
+                    scope = scope,
+                    hooks = hooks,
+                )
+            limits != null -> Connection(policy = sessionPolicy, limits = limits, scope = scope, hooks = hooks)
+            else -> Connection(policy = sessionPolicy, scope = scope, hooks = hooks)
         }
     private val end = MutableStateFlow<End?>(null)
     private val terminated = CompletableDeferred<Throwable?>()

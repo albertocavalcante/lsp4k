@@ -1,6 +1,7 @@
 package io.lsp4k.server
 
 import io.jsonrpc4k.core.Connection
+import io.jsonrpc4k.core.RequestId
 import io.lsp4k.protocol.InitializeParams
 import io.lsp4k.protocol.InitializeResult
 import io.lsp4k.protocol.LspMethods
@@ -74,14 +75,14 @@ public class LanguageServer internal constructor(
     public val client: LanguageClient = LanguageClient(sender, progress) { traceLevel }
 
     internal suspend fun setup() {
-        connection.onRequest(LspMethods.INITIALIZE) { params -> initialize(params) }
+        connection.onRequestWithId(LspMethods.INITIALIZE) { id, params -> initialize(id, params) }
         connection.onNotification(LspMethods.INITIALIZED) { _ -> initialized() }
-        connection.onRequest(LspMethods.SHUTDOWN) { _ -> shutdown() }
+        connection.onRequestWithId(LspMethods.SHUTDOWN) { id, _ -> shutdown(id) }
         connection.onNotification(LspMethods.EXIT) { _ -> exit() }
         connection.onNotification(LspMethods.SET_TRACE) { params -> setTrace(params) }
         connection.onNotification(LspMethods.WINDOW_WORK_DONE_PROGRESS_CANCEL) { params -> cancelProgress(params) }
         config.requestHandlers.forEach { (method, handler) ->
-            connection.onRequest(method) { params -> dispatchRequest(method, handler, params) }
+            connection.onRequestWithId(method) { id, params -> dispatchRequest(id, method, handler, params) }
         }
         config.notificationHandlers.forEach { (method, handler) ->
             if (method != LspMethods.WINDOW_WORK_DONE_PROGRESS_CANCEL) {
@@ -102,7 +103,10 @@ public class LanguageServer internal constructor(
      */
     public suspend fun awaitTermination(): Throwable? = session.awaitTermination()
 
-    private suspend fun initialize(params: JsonElement?): JsonElement =
+    private suspend fun initialize(
+        requestId: RequestId,
+        params: JsonElement?,
+    ): JsonElement =
         lifecycle.initialize {
             val decoded = decodeParams(LspMethods.INITIALIZE, InitializeParams.serializer(), params)
             // The requested trace level applies as soon as the request is decoded, so the hook can already log with
@@ -113,7 +117,7 @@ public class LanguageServer internal constructor(
                 if (hook == null) {
                     InitializeResult(capabilities = defaultCapabilities(decoded), serverInfo = config.serverInfo)
                 } else {
-                    val context = requestContext(LspMethods.INITIALIZE, params)
+                    val context = requestContext(requestId, LspMethods.INITIALIZE, params)
                     runHandler(context) { context.hook(decoded) }
                 }
             val encoded = wireJson.encodeToJsonElement(InitializeResult.serializer(), result)
@@ -144,10 +148,10 @@ public class LanguageServer internal constructor(
         }
     }
 
-    private suspend fun shutdown(): JsonElement? {
+    private suspend fun shutdown(requestId: RequestId): JsonElement? {
         lifecycle.shutdown()
         val hook = config.lifecycle.shutdown ?: return null
-        val context = requestContext(LspMethods.SHUTDOWN, null)
+        val context = requestContext(requestId, LspMethods.SHUTDOWN, null)
         runHandler(context) { context.hook() }
         return null
     }
@@ -189,12 +193,13 @@ public class LanguageServer internal constructor(
     }
 
     private suspend fun dispatchRequest(
+        requestId: RequestId,
         method: String,
         handler: ServerRequestHandler,
         params: JsonElement?,
     ): JsonElement? {
         lifecycle.requireServing(method)
-        val context = requestContext(method, params)
+        val context = requestContext(requestId, method, params)
         return runHandler(context) { handler.handle(context, params) }
     }
 
@@ -208,11 +213,12 @@ public class LanguageServer internal constructor(
     }
 
     private fun requestContext(
+        requestId: RequestId,
         method: String,
         params: JsonElement?,
     ): RequestContext {
         val workDone = progressTokenOf(params, WORK_DONE_TOKEN)?.let { WorkDoneProgress(it, sender, progress) }
-        return RequestContext(this, method, workDone)
+        return RequestContext(this, requestId, method, workDone)
     }
 
     /** Runs a request handler and ends its request-bound work done progress if the handler left it running. */
